@@ -12,6 +12,9 @@ FastMove uses kernel-level `CopyFileEx` P/Invoke with parallel I/O, unbuffered l
 - **Instant same-volume moves** via metadata rename
 - **Real-time progress** with transfer speed, ETA, and per-file tracking (Spectre.Console)
 - **Instant cancellation** via Ctrl+C (kernel-level `pbCancel` flag)
+- **CLI help** — auto-generated `--help` with all options via Spectre.Console.Cli
+- **Completion report** — summary of moved/skipped/failed files, optionally saved to file
+- **Merge into existing destination** — silently merges instead of failing; existing files skipped by default
 - **Single-file release** — one 20 MB self-contained `.exe`, no runtime required
 
 ## Benchmarks
@@ -45,12 +48,22 @@ fastmove [options] <source> <destination>
 
 **Options:**
 
-| Flag | Description |
-|------|-------------|
-| `--skip-system` | Skip system files |
-| `--skip-hidden` | Skip hidden files and directories |
-| `--continue-on-error` | Continue copying when individual files fail |
-| `--copy-on-fail` | If move fails, keep source intact (copy mode) |
+| Short | Long | Description |
+|-------|------|-------------|
+| `-s` | `--skip-system` | Skip system files |
+| | `--skip-hidden` | Skip hidden files and directories |
+| `-t` | `--terminate-on-error` | Stop immediately on first error instead of continuing |
+| `-p` | `--preserve-source` | Keep source directory after copying (copy mode) |
+| `-o` | `--overwrite` | Overwrite existing files at destination instead of skipping |
+| `-r` | `--report <PATH>` | Save completion report to file |
+| `-h` | `--help` | Show help information |
+| `-v` | `--version` | Show version information |
+
+**Default behavior:**
+- Continues on error (use `--terminate-on-error` to stop on first failure)
+- Source is preserved when any files fail to copy; deleted only on full success
+- Existing files at destination are skipped (use `--overwrite` to replace them)
+- Merges into an existing destination directory silently
 
 **Examples:**
 
@@ -61,8 +74,17 @@ fastmove D:\Projects\old-data E:\Archive\old-data
 # Move within the same drive (instant rename)
 fastmove C:\Users\me\Downloads\dataset C:\Data\dataset
 
-# Skip hidden/system files and continue on errors
-fastmove --skip-hidden --skip-system --continue-on-error D:\Data E:\Backup
+# Skip hidden/system files
+fastmove --skip-hidden --skip-system D:\Data E:\Backup
+
+# Copy mode (preserve source)
+fastmove --preserve-source D:\Data E:\Backup
+
+# Overwrite existing files and save report
+fastmove --overwrite --report report.txt D:\Data E:\Backup
+
+# Stop on first error
+fastmove --terminate-on-error D:\Data E:\Backup
 ```
 
 **Cancel:** Press `Ctrl+C` at any time. The source directory is preserved on cancellation.

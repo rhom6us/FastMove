@@ -10,6 +10,7 @@ internal sealed class ScanResult {
     public int LargeFileCount { get; init; }
     public bool IsSourceUsb { get; init; }
     public int SkippedCount { get; init; }
+    public List<(string Path, string Reason)> SkippedFiles { get; init; } = new();
 }
 
 internal readonly record struct FileEntry(string RelativePath, long Size);
@@ -24,9 +25,9 @@ internal static class FileScanner {
         var sourceDir = new DirectoryInfo(sourceRoot);
         var files = new List<FileEntry>();
         var directories = new List<string>();
+        var skippedFiles = new List<(string Path, string Reason)>();
         long totalBytes = 0;
         int largeCount = 0;
-        int skippedCount = 0;
         int scanned = 0;
 
         // Collect directories sorted parent-first (natural enumeration order)
@@ -45,8 +46,9 @@ internal static class FileScanner {
             if (++scanned % 5000 == 0)
                 ct.ThrowIfCancellationRequested();
 
-            if (ShouldSkip(file.Attributes, options)) {
-                skippedCount++;
+            var skipReason = GetSkipReason(file.Attributes, options);
+            if (skipReason != null) {
+                skippedFiles.Add((Path.GetRelativePath(sourceRoot, file.FullName), skipReason));
                 continue;
             }
 
@@ -68,8 +70,17 @@ internal static class FileScanner {
             FileCount = files.Count,
             LargeFileCount = largeCount,
             IsSourceUsb = DriveDetection.IsRemovableDrive(sourceRoot),
-            SkippedCount = skippedCount
+            SkippedCount = skippedFiles.Count,
+            SkippedFiles = skippedFiles
         };
+    }
+
+    private static string? GetSkipReason(FileAttributes attrs, MoveOptions options) {
+        if (options.SkipHiddenFiles && (attrs & FileAttributes.Hidden) != 0)
+            return "hidden";
+        if (options.SkipSystemFiles && (attrs & FileAttributes.System) != 0)
+            return "system";
+        return null;
     }
 
     private static bool ShouldSkip(FileAttributes attrs, MoveOptions options) {

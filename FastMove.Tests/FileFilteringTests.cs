@@ -27,6 +27,8 @@ public class FileFilteringTests : IDisposable {
         Assert.Equal(1, result.FileCount);
         Assert.Equal(100, result.TotalBytes);
         Assert.Equal(1, result.SkippedCount);
+        Assert.Single(result.SkippedFiles);
+        Assert.Equal("hidden", result.SkippedFiles[0].Reason);
     }
 
     [Fact]
@@ -43,6 +45,8 @@ public class FileFilteringTests : IDisposable {
         Assert.Equal(1, result.FileCount);
         Assert.Equal(100, result.TotalBytes);
         Assert.Equal(1, result.SkippedCount);
+        Assert.Single(result.SkippedFiles);
+        Assert.Equal("system", result.SkippedFiles[0].Reason);
     }
 
     [Fact]
@@ -61,6 +65,7 @@ public class FileFilteringTests : IDisposable {
         Assert.Equal(1, result.FileCount);
         Assert.Equal(100, result.TotalBytes);
         Assert.Equal(2, result.SkippedCount);
+        Assert.Equal(2, result.SkippedFiles.Count);
     }
 
     [Fact]
@@ -74,6 +79,7 @@ public class FileFilteringTests : IDisposable {
 
         Assert.Equal(2, result.FileCount);
         Assert.Equal(0, result.SkippedCount);
+        Assert.Empty(result.SkippedFiles);
     }
 
     [Fact]

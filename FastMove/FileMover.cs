@@ -5,7 +5,8 @@ namespace FastMove;
 internal sealed class FileMover {
     private int _cancelFlag;
     private int _failedCount;
-    private readonly List<string> _failedFiles = new();
+    private readonly List<(string Path, string Reason)> _failedFiles = new();
+    private readonly List<string> _skippedExisting = new();
 
     public void RequestCancel() => Interlocked.Exchange(ref _cancelFlag, 1);
 
@@ -13,8 +14,12 @@ internal sealed class FileMover {
 
     public int FailedCount => Volatile.Read(ref _failedCount);
 
-    public IReadOnlyList<string> FailedFiles {
+    public IReadOnlyList<(string Path, string Reason)> FailedFiles {
         get { lock (_failedFiles) return _failedFiles.ToList(); }
+    }
+
+    public IReadOnlyList<string> SkippedExisting {
+        get { lock (_skippedExisting) return _skippedExisting.ToList(); }
     }
 
     public static bool IsSameVolume(string source, string destination) {
@@ -56,12 +61,20 @@ internal sealed class FileMover {
                     innerCt.ThrowIfCancellationRequested();
                     var src = Path.Combine(scan.SourceRoot, file.RelativePath);
                     var dst = Path.Combine(scan.DestinationRoot, file.RelativePath);
+
+                    if (!options.Overwrite && File.Exists(dst)) {
+                        RecordSkippedExisting(file.RelativePath);
+                        tracker.AddBytes(file.Size);
+                        tracker.ReportFileComplete();
+                        return;
+                    }
+
                     try {
                         await UsbFileCopier.CopyFileAsync(src, dst, file.Size, tracker, innerCt);
                     } catch (OperationCanceledException) {
                         throw;
-                    } catch (Exception) when (options.ContinueOnError) {
-                        RecordFailure(file.RelativePath);
+                    } catch (Exception ex) when (!options.TerminateOnError) {
+                        RecordFailure(file.RelativePath, ex.Message);
                         tracker.AddBytes(file.Size - tracker.CurrentFileBytes);
                         tracker.ReportFileComplete();
                     }
@@ -106,12 +119,10 @@ internal sealed class FileMover {
             }
         }
 
-        // Delete source only if no failures, or if not continuing on error
+        // Delete source only if no failures and not preserving source
         ct.ThrowIfCancellationRequested();
-        if (FailedCount == 0) {
+        if (!options.PreserveSource && FailedCount == 0) {
             Directory.Delete(scan.SourceRoot, recursive: true);
-        } else if (options.CopyOnFail) {
-            // Copy-on-fail mode: don't delete source when there were errors
         }
     }
 
@@ -119,23 +130,35 @@ internal sealed class FileMover {
         FileEntry file, ProgressTracker tracker, bool useUnbuffered, MoveOptions options) {
         var src = Path.Combine(sourceRoot, file.RelativePath);
         var dst = Path.Combine(destRoot, file.RelativePath);
+
+        if (!options.Overwrite && File.Exists(dst)) {
+            RecordSkippedExisting(file.RelativePath);
+            tracker.AddBytes(file.Size);
+            tracker.ReportFileComplete();
+            return;
+        }
+
         try {
-            CopySingleFile(src, dst, file.Size, tracker, useUnbuffered);
+            CopySingleFile(src, dst, file.Size, tracker, useUnbuffered, options.Overwrite);
         } catch (OperationCanceledException) {
             throw;
-        } catch (Exception) when (options.ContinueOnError) {
-            RecordFailure(file.RelativePath);
+        } catch (Exception ex) when (!options.TerminateOnError) {
+            RecordFailure(file.RelativePath, ex.Message);
             tracker.ReportFileComplete();
         }
     }
 
-    private void RecordFailure(string relativePath) {
+    private void RecordFailure(string relativePath, string reason) {
         Interlocked.Increment(ref _failedCount);
-        lock (_failedFiles) _failedFiles.Add(relativePath);
+        lock (_failedFiles) _failedFiles.Add((relativePath, reason));
+    }
+
+    private void RecordSkippedExisting(string relativePath) {
+        lock (_skippedExisting) _skippedExisting.Add(relativePath);
     }
 
     private void CopySingleFile(string sourceFile, string destFile, long fileSize,
-        ProgressTracker tracker, bool useUnbuffered) {
+        ProgressTracker tracker, bool useUnbuffered, bool overwrite = false) {
         tracker.SetCurrentFile(Path.GetFileName(sourceFile), fileSize);
         long previousBytes = 0;
 
@@ -159,7 +182,9 @@ internal sealed class FileMover {
             return NativeMethods.CopyProgressResult.PROGRESS_CONTINUE;
         }
 
-        var flags = NativeMethods.CopyFileFlags.COPY_FILE_FAIL_IF_EXISTS;
+        var flags = overwrite
+            ? (NativeMethods.CopyFileFlags)0
+            : NativeMethods.CopyFileFlags.COPY_FILE_FAIL_IF_EXISTS;
         if (useUnbuffered)
             flags |= NativeMethods.CopyFileFlags.COPY_FILE_NO_BUFFERING;
 

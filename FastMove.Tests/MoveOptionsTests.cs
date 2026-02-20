@@ -6,8 +6,9 @@ public class MoveOptionsTests {
         var opts = MoveOptions.Default;
         Assert.False(opts.SkipSystemFiles);
         Assert.False(opts.SkipHiddenFiles);
-        Assert.False(opts.ContinueOnError);
-        Assert.False(opts.CopyOnFail);
+        Assert.False(opts.TerminateOnError);
+        Assert.False(opts.PreserveSource);
+        Assert.False(opts.Overwrite);
     }
 
     [Fact]
@@ -15,12 +16,14 @@ public class MoveOptionsTests {
         var opts = new MoveOptions {
             SkipSystemFiles = true,
             SkipHiddenFiles = true,
-            ContinueOnError = true,
-            CopyOnFail = true
+            TerminateOnError = true,
+            PreserveSource = true,
+            Overwrite = true
         };
         Assert.True(opts.SkipSystemFiles);
         Assert.True(opts.SkipHiddenFiles);
-        Assert.True(opts.ContinueOnError);
-        Assert.True(opts.CopyOnFail);
+        Assert.True(opts.TerminateOnError);
+        Assert.True(opts.PreserveSource);
+        Assert.True(opts.Overwrite);
     }
 }
