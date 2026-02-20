@@ -1,0 +1,63 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "FastMove",
+            "type": "coreclr",
+            "request": "launch",
+            "preLaunchTask": "build",
+            "program": "${workspaceFolder}/FastMove/bin/Debug/net8.0/fastmove.dll",
+            "args": [],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "stopAtEntry": false
+        },
+        {
+            "name": "FastMove (with args)",
+            "type": "coreclr",
+            "request": "launch",
+            "preLaunchTask": "build",
+            "program": "${workspaceFolder}/FastMove/bin/Debug/net8.0/fastmove.dll",
+            "args": ["${input:sourceFolder}", "${input:destFolder}"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "stopAtEntry": false
+        },
+        {
+            "name": "Debug Tests",
+            "type": "coreclr",
+            "request": "launch",
+            "preLaunchTask": "build-tests",
+            "program": "dotnet",
+            "args": ["test", "FastMove.Tests", "--no-build", "--verbosity", "minimal"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "stopAtEntry": false
+        },
+        {
+            "name": "Debug Benchmark Tests",
+            "type": "coreclr",
+            "request": "launch",
+            "preLaunchTask": "build-tests",
+            "program": "dotnet",
+            "args": ["test", "FastMove.Tests", "--no-build", "--verbosity", "minimal", "--filter", "Category=Benchmark"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "stopAtEntry": false
+        }
+    ],
+    "inputs": [
+        {
+            "id": "sourceFolder",
+            "description": "Source folder to move",
+            "type": "promptString",
+            "default": ""
+        },
+        {
+            "id": "destFolder",
+            "description": "Destination folder",
+            "type": "promptString",
+            "default": ""
+        }
+    ]
+}

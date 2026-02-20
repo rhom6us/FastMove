@@ -1,0 +1,24 @@
+{
+  "mcpServers": {
+    "filesystem-e": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "e:"
+      ],
+      "env": {}
+    },
+    "filesystem-current": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "./"
+      ],
+      "env": {}
+    }
+  }
+}
