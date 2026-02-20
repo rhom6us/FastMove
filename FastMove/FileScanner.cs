@@ -97,4 +97,78 @@ internal static class FileScanner {
 
     private static bool ShouldSkip(FileAttributes attrs, MoveOptions options)
         => (attrs & options.AttributesToSkip) != 0;
+
+    public static StreamingScan ScanStreaming(
+        string sourceRoot, string destinationRoot,
+        MoveOptions options, ProgressTracker tracker,
+        CancellationToken ct) {
+        var sourceDir = new DirectoryInfo(sourceRoot);
+        var directories = new List<string>();
+
+        // Phase 1: synchronous directory enumeration (fast — no stat calls per file)
+        var enumOptions = new EnumerationOptions {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = options.IgnoreInaccessible,
+            AttributesToSkip = FileAttributes.None
+        };
+
+        foreach (var dir in sourceDir.EnumerateDirectories("*", enumOptions)) {
+            ct.ThrowIfCancellationRequested();
+            if (ShouldSkip(dir.Attributes, options)) continue;
+            directories.Add(Path.GetRelativePath(sourceRoot, dir.FullName));
+        }
+
+        bool isUsb = DriveDetection.IsRemovableDrive(sourceRoot);
+
+        // Phase 2: background file enumeration streaming into a bounded channel
+        var channel = System.Threading.Channels.Channel.CreateBounded<FileEntry>(
+            new System.Threading.Channels.BoundedChannelOptions(256) {
+                SingleWriter = true,
+                SingleReader = false,
+                FullMode = System.Threading.Channels.BoundedChannelFullMode.Wait
+            });
+
+        var result = new StreamingScan {
+            SourceRoot = sourceRoot,
+            DestinationRoot = destinationRoot,
+            IsSourceUsb = isUsb,
+            Directories = directories,
+            Files = channel.Reader
+        };
+
+        // Start scanner in background — captures result and channel via closure
+        result.Completion = Task.Run(async () => {
+            try {
+                int scanned = 0;
+                foreach (var file in sourceDir.EnumerateFiles("*", enumOptions)) {
+                    if (++scanned % 5000 == 0)
+                        ct.ThrowIfCancellationRequested();
+
+                    var skipReason = GetSkipReason(file.Attributes, options);
+                    if (skipReason != null) {
+                        result.RecordSkipped(
+                            Path.GetRelativePath(sourceRoot, file.FullName), skipReason);
+                        continue;
+                    }
+
+                    var size = file.Length;
+                    var entry = new FileEntry(Path.GetRelativePath(sourceRoot, file.FullName), size);
+
+                    // Update tracker totals BEFORE writing so they're always >= bytes-copied
+                    tracker.AddTotalBytes(size);
+                    tracker.IncrementTotalFiles();
+                    if (size >= LargeFileThreshold)
+                        result.RecordLargeFile();
+
+                    await channel.Writer.WriteAsync(entry, ct);
+                }
+                channel.Writer.Complete();
+            } catch (Exception ex) {
+                channel.Writer.TryComplete(ex);
+                throw;
+            }
+        }, ct);
+
+        return result;
+    }
 }

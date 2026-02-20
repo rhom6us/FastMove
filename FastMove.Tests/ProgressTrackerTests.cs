@@ -89,6 +89,55 @@ public class ProgressTrackerTests {
     }
 
     [Fact]
+    public void ParameterlessConstructor_StartsAtZero() {
+        var tracker = new ProgressTracker();
+
+        Assert.Equal(0, tracker.TotalBytes);
+        Assert.Equal(0, tracker.TotalFiles);
+        Assert.Equal(0, tracker.BytesCopied);
+        Assert.Equal(0, tracker.FilesCopied);
+    }
+
+    [Fact]
+    public void AddTotalBytes_AccumulatesCorrectly() {
+        var tracker = new ProgressTracker();
+
+        tracker.AddTotalBytes(1000);
+        tracker.AddTotalBytes(500);
+
+        Assert.Equal(1500, tracker.TotalBytes);
+    }
+
+    [Fact]
+    public void IncrementTotalFiles_AccumulatesCorrectly() {
+        var tracker = new ProgressTracker();
+
+        tracker.IncrementTotalFiles();
+        tracker.IncrementTotalFiles();
+        tracker.IncrementTotalFiles();
+
+        Assert.Equal(3, tracker.TotalFiles);
+    }
+
+    [Fact]
+    public async Task ConcurrentAddTotalBytes_IsThreadSafe() {
+        var tracker = new ProgressTracker();
+        const int threads = 10;
+        const int incrementsPerThread = 1000;
+        const long bytesPerIncrement = 100;
+
+        var tasks = Enumerable.Range(0, threads).Select(_ =>
+            Task.Run(() => {
+                for (int i = 0; i < incrementsPerThread; i++)
+                    tracker.AddTotalBytes(bytesPerIncrement);
+            })).ToArray();
+
+        await Task.WhenAll(tasks);
+
+        Assert.Equal(threads * incrementsPerThread * bytesPerIncrement, tracker.TotalBytes);
+    }
+
+    [Fact]
     public async Task ConcurrentReportFileComplete_IsThreadSafe() {
         var tracker = new ProgressTracker(1_000_000, 1000);
         const int threads = 10;

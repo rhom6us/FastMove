@@ -1,4 +1,6 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading.Channels;
 
 namespace FastMove;
 
@@ -145,6 +147,92 @@ internal sealed class FileMover {
         } catch (Exception ex) when (!options.TerminateOnError) {
             RecordFailure(file.RelativePath, ex.Message);
             tracker.ReportFileComplete();
+        }
+    }
+
+    public async Task MoveStreaming(StreamingScan scan, ProgressTracker tracker, MoveOptions options, CancellationToken ct) {
+        // Create directory structure (already fully enumerated synchronously)
+        Directory.CreateDirectory(scan.DestinationRoot);
+        foreach (var relDir in scan.Directories) {
+            ct.ThrowIfCancellationRequested();
+            Directory.CreateDirectory(Path.Combine(scan.DestinationRoot, relDir));
+        }
+
+        if (scan.IsSourceUsb) {
+            // USB/removable source: stream directly with reduced parallelism
+            await Parallel.ForEachAsync(
+                scan.Files.ReadAllAsync(ct),
+                new ParallelOptions {
+                    MaxDegreeOfParallelism = 3,
+                    CancellationToken = ct
+                },
+                async (file, innerCt) => {
+                    innerCt.ThrowIfCancellationRequested();
+                    var src = Path.Combine(scan.SourceRoot, file.RelativePath);
+                    var dst = Path.Combine(scan.DestinationRoot, file.RelativePath);
+
+                    if (!options.Overwrite && File.Exists(dst)) {
+                        RecordSkippedExisting(file.RelativePath);
+                        tracker.AddBytes(file.Size);
+                        tracker.ReportFileComplete();
+                        return;
+                    }
+
+                    try {
+                        await UsbFileCopier.CopyFileAsync(src, dst, file.Size, tracker, innerCt);
+                    } catch (OperationCanceledException) {
+                        throw;
+                    } catch (Exception ex) when (!options.TerminateOnError) {
+                        RecordFailure(file.RelativePath, ex.Message);
+                        tracker.AddBytes(file.Size - tracker.CurrentFileBytes);
+                        tracker.ReportFileComplete();
+                    }
+                });
+        } else {
+            // Local/network: small files stream in parallel, large files buffered then sequential
+            const long largeThreshold = 100L * 1024 * 1024;
+            var largeFiles = new List<FileEntry>();
+            var parallelism = Math.Clamp(Environment.ProcessorCount, 2, 16);
+
+            await Parallel.ForEachAsync(
+                FilterSmallFiles(scan.Files.ReadAllAsync(ct), largeFiles, largeThreshold),
+                new ParallelOptions {
+                    MaxDegreeOfParallelism = parallelism,
+                    CancellationToken = ct
+                },
+                (file, innerCt) => {
+                    innerCt.ThrowIfCancellationRequested();
+                    CopySingleFileWithOptions(
+                        scan.SourceRoot, scan.DestinationRoot,
+                        file, tracker, false, options);
+                    return ValueTask.CompletedTask;
+                });
+
+            // Process buffered large files sequentially with unbuffered I/O
+            foreach (var file in largeFiles) {
+                ct.ThrowIfCancellationRequested();
+                CopySingleFileWithOptions(
+                    scan.SourceRoot, scan.DestinationRoot,
+                    file, tracker, true, options);
+            }
+        }
+
+        // Delete source only if no failures and not preserving source
+        ct.ThrowIfCancellationRequested();
+        if (!options.PreserveSource && FailedCount == 0)
+            Directory.Delete(scan.SourceRoot, recursive: true);
+    }
+
+    private static async IAsyncEnumerable<FileEntry> FilterSmallFiles(
+        IAsyncEnumerable<FileEntry> source,
+        List<FileEntry> largeBuffer,
+        long threshold,
+        [EnumeratorCancellation] CancellationToken ct = default) {
+        await foreach (var file in source.WithCancellation(ct)) {
+            if (file.Size >= threshold)
+                largeBuffer.Add(file);
+            else
+                yield return file;
         }
     }
 

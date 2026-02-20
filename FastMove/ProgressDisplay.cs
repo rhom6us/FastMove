@@ -60,6 +60,59 @@ internal static class ProgressDisplay {
         }
     }
 
+    // Streaming overload: totals grow dynamically as the scanner discovers files
+    public static async Task RunWithProgress(
+        ProgressTracker tracker,
+        Func<ProgressTracker, CancellationToken, Task> copyAction,
+        CancellationToken ct) {
+        await AnsiConsole.Progress()
+            .AutoClear(false)
+            .HideCompleted(false)
+            .Columns(
+                new TaskDescriptionColumn(),
+                new ProgressBarColumn(),
+                new PercentageColumn(),
+                new DownloadedColumn(),
+                new TransferSpeedColumn(),
+                new RemainingTimeColumn())
+            .StartAsync(async ctx => {
+                var overallTask = ctx.AddTask("[bold]Moving files[/]", maxValue: 1);
+                var fileTask = ctx.AddTask("Scanning...", maxValue: 100);
+
+                var copyWork = copyAction(tracker, ct);
+
+                // Poll tracker at ~20 Hz; MaxValue grows as scanner discovers more files
+                while (!copyWork.IsCompleted) {
+                    UpdateStreamingTasks(overallTask, fileTask, tracker);
+                    try {
+                        await Task.Delay(50, CancellationToken.None);
+                    } catch (TaskCanceledException) {
+                        break;
+                    }
+                }
+
+                UpdateStreamingTasks(overallTask, fileTask, tracker);
+                await copyWork; // propagate exceptions
+            });
+    }
+
+    private static void UpdateStreamingTasks(
+        ProgressTask overallTask, ProgressTask fileTask,
+        ProgressTracker tracker) {
+        var totalBytes = tracker.TotalBytes;
+        overallTask.MaxValue = Math.Max(totalBytes, 1);
+        overallTask.Value = tracker.BytesCopied;
+        overallTask.Description =
+            $"[bold]Moving {tracker.FilesCopied}/{tracker.TotalFiles} files[/]";
+
+        var cfSize = tracker.CurrentFileSize;
+        if (cfSize > 0) {
+            fileTask.MaxValue = cfSize;
+            fileTask.Value = Math.Min(tracker.CurrentFileBytes, cfSize);
+            fileTask.Description = TruncateName(tracker.CurrentFileName, 45);
+        }
+    }
+
     public static void ShowScanResult(ScanResult scan) {
         var sizeStr = FormatBytes(scan.TotalBytes);
         AnsiConsole.MarkupLine($"  Found [green]{scan.FileCount}[/] files ({sizeStr}) in [green]{scan.Directories.Count}[/] directories");

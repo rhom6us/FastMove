@@ -53,39 +53,36 @@ internal sealed class MoveCommand : AsyncCommand<MoveSettings> {
                 // If destination exists on same volume, fall through to cross-volume merge logic
             }
 
-            // Cross volume (or merge): scan + copy + delete
-            AnsiConsole.MarkupLine("[blue]Scanning source directory...[/]");
-            var scan = FileScanner.Scan(source, destination, options, cts.Token);
-            ProgressDisplay.ShowScanResult(scan);
+            // Cross volume (or merge): concurrent scan + move
+            // Phase 1 (sync, fast): enumerate directories
+            AnsiConsole.MarkupLine("[blue]Scanning directories...[/]");
+            var tracker = new ProgressTracker();
+            var streamingScan = FileScanner.ScanStreaming(source, destination, options, tracker, cts.Token);
 
-            if (scan.IsSourceUsb)
+            if (streamingScan.IsSourceUsb)
                 AnsiConsole.MarkupLine("[yellow]USB/removable source detected — using optimized buffered pipeline[/]");
 
-            if (scan.SkippedCount > 0)
-                AnsiConsole.MarkupLine($"  [dim]Skipped {scan.SkippedCount} file(s) due to attributes[/]");
+            AnsiConsole.MarkupLine(
+                $"  Found [green]{streamingScan.Directories.Count}[/] director{(streamingScan.Directories.Count == 1 ? "y" : "ies")} — moving files as they are discovered...");
+            AnsiConsole.WriteLine();
 
-            if (scan.FileCount == 0) {
-                AnsiConsole.MarkupLine("[yellow]No files to move.[/]");
-                // Still create the empty directory structure
-                Directory.CreateDirectory(destination);
-                foreach (var dir in scan.Directories)
-                    Directory.CreateDirectory(Path.Combine(destination, dir));
-                if (!options.PreserveSource)
-                    Directory.Delete(source, recursive: true);
-                return 0;
-            }
-
-            var tracker = new ProgressTracker(scan.TotalBytes, scan.FileCount);
-
+            // Phase 2: file enumeration runs in background while mover starts immediately
             await ProgressDisplay.RunWithProgress(
-                scan, tracker,
-                (t, ct) => mover.MoveCrossVolume(scan, t, options, ct),
+                tracker,
+                (t, ct) => mover.MoveStreaming(streamingScan, t, options, ct),
                 cts.Token);
+
+            // Ensure scanner task has finished (it should be done — mover drained the channel)
+            await streamingScan.Completion;
 
             stopwatch.Stop();
 
-            // Generate completion report
-            var report = new CompletionReport(scan, mover, options, stopwatch.Elapsed);
+            if (streamingScan.SkippedCount > 0)
+                AnsiConsole.MarkupLine($"  [dim]Skipped {streamingScan.SkippedCount} file(s) due to attributes[/]");
+
+            // Generate completion report from accumulated scan totals
+            var scanResult = streamingScan.ToScanResult(tracker);
+            var report = new CompletionReport(scanResult, mover, options, stopwatch.Elapsed);
             report.Print();
 
             if (settings.ReportPath != null)
