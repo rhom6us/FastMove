@@ -10,6 +10,22 @@
             "group": "build"
         },
         {
+            "label": "build-release",
+            "command": "dotnet",
+            "type": "process",
+            "args": ["build", "${workspaceFolder}/FastMove/FastMove.csproj", "-c", "Release", "/property:GenerateFullPaths=true", "/consoleloggerparameters:NoSummary;ForceNoAlign"],
+            "problemMatcher": "$msCompile",
+            "group": "build"
+        },
+        {
+            "label": "publish-release",
+            "command": "dotnet",
+            "type": "process",
+            "args": ["publish", "${workspaceFolder}/FastMove/FastMove.csproj", "-c", "Release", "-o", "${workspaceFolder}/publish"],
+            "problemMatcher": "$msCompile",
+            "group": "build"
+        },
+        {
             "label": "build-tests",
             "command": "dotnet",
             "type": "process",
