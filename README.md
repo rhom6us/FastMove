@@ -72,6 +72,44 @@ dotnet test FastMove.Tests
 
 The release build includes ReadyToRun pre-compilation, partial trimming, TieredPGO, and speed-optimized codegen.
 
+## How It Works
+
+### Same-volume moves: metadata rename
+
+When the source and destination are on the same drive, there is nothing to copy. FastMove calls `Directory.Move`, which is a metadata-only rename operation at the filesystem level — the file contents never move. This is why same-volume moves complete in ~2 ms regardless of data size.
+
+### Cross-volume moves: CopyFileEx with parallel I/O
+
+For cross-volume transfers, FastMove calls the Win32 [`CopyFileEx`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-copyfileexa) function directly via P/Invoke rather than using .NET's `File.Copy`. This provides three advantages:
+
+1. **Progress callbacks.** `CopyFileEx` accepts a [`CopyProgressRoutine`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nc-winbase-lpprogress_routine) callback that fires as each chunk is transferred, enabling real-time progress without polling.
+
+2. **Instant cancellation.** The `pbCancel` parameter is a pointer to a flag that `CopyFileEx` checks between chunks. Setting it to `TRUE` from any thread causes the copy to abort immediately — no waiting for the current buffer to flush.
+
+3. **Unbuffered I/O for large files.** The [`COPY_FILE_NO_BUFFERING`](https://learn.microsoft.com/en-us/windows/win32/fileio/file-buffering) flag performs the copy using unbuffered I/O, "bypassing system I/O cache resources" ([Microsoft Docs](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-copyfileexa)). This avoids polluting the OS file cache when moving large files (>100 MB) that won't be read again soon. Small files are copied with buffering enabled, since the overhead of cache-aligned sector reads outweighs the benefit at small sizes.
+
+Files are partitioned at the 100 MB threshold: small files are copied in parallel using `Parallel.ForEachAsync` (thread count clamped to `[2, ProcessorCount, 16]`), while large files are copied sequentially with `COPY_FILE_NO_BUFFERING` to saturate disk bandwidth without contention.
+
+### USB/removable drive optimization
+
+Research into USB drive I/O characteristics revealed that the standard `COPY_FILE_NO_BUFFERING` approach is counterproductive when the *source* is a USB drive. Unbuffered I/O disables the OS read-ahead prefetcher, which is critical for USB performance. As [Raymond Chen explains](https://devblogs.microsoft.com/oldnewthing/20120120-00/?p=8493), `FILE_FLAG_SEQUENTIAL_SCAN` doubles the prefetch window and aggressively evicts already-read cache pages — exactly the access pattern USB reads need.
+
+When FastMove detects a removable source drive (via `DriveInfo.DriveType`), it switches to a dedicated pipeline:
+
+- **Buffered reads with `SequentialScan`** to maximize OS read-ahead prefetching on the USB bus, instead of `NO_BUFFERING` which would disable it.
+- **1 MB buffers** instead of `CopyFileEx`'s ~64 KB default. USB drives benefit from larger transfer units that amortize per-request overhead.
+- **Double-buffered async pipelining** using the .NET [`RandomAccess`](https://learn.microsoft.com/en-us/dotnet/api/system.io.randomaccess) API: `ReadAsync` fills buffer A while `WriteAsync` drains buffer B, then they swap. This keeps the USB bus continuously saturated rather than alternating idle/active.
+- **Destination pre-allocation** via `RandomAccess.SetLength` before writing, which [reduces fragmentation](https://devblogs.microsoft.com/oldnewthing/20160714-00/?p=93875) by letting NTFS allocate contiguous extents up front.
+- **Reduced parallelism** (3 threads vs up to 16). USB is a shared bus — too many concurrent transfers cause contention and head thrashing rather than throughput gains.
+
+### Cancellation architecture
+
+FastMove uses a dual cancellation mechanism. The `pbCancel` integer flag (shared by reference across all `CopyFileEx` calls) provides kernel-level cancellation that aborts the current copy mid-transfer. A standard `CancellationToken` is passed to `Parallel.ForEachAsync` to prevent new files from starting. When the user presses Ctrl+C, both are triggered simultaneously, so the response is effectively instant — no waiting for a multi-megabyte buffer to finish flushing.
+
+### Progress tracking
+
+A lock-free `ProgressTracker` uses `Interlocked` operations for all counters (bytes copied, files completed, current file progress). The Spectre.Console UI thread polls at 20 Hz to update the two progress bars (overall and current file) without any locking contention with the copy threads.
+
 ## License
 
 MIT
