@@ -1,14 +1,37 @@
 using FastMove;
 using Spectre.Console;
 
-if (args.Length < 2) {
+// Parse flags from args, leaving positional args
+var flags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+var positional = new List<string>();
+foreach (var arg in args) {
+    if (arg.StartsWith("--"))
+        flags.Add(arg);
+    else
+        positional.Add(arg);
+}
+
+if (positional.Count < 2) {
     AnsiConsole.MarkupLine("[bold]FastMove[/] - High-performance folder mover");
-    AnsiConsole.MarkupLine("[dim]Usage:[/] fastmove <source> <destination>");
+    AnsiConsole.MarkupLine("[dim]Usage:[/] fastmove [options] <source> <destination>");
+    AnsiConsole.WriteLine();
+    AnsiConsole.MarkupLine("[dim]Options:[/]");
+    AnsiConsole.MarkupLine("  --skip-system        Skip system files");
+    AnsiConsole.MarkupLine("  --skip-hidden        Skip hidden files");
+    AnsiConsole.MarkupLine("  --continue-on-error  Continue copying when individual files fail");
+    AnsiConsole.MarkupLine("  --copy-on-fail       If move fails, keep source intact (copy mode)");
     return 1;
 }
 
-string source = Path.GetFullPath(args[0]);
-string destination = Path.GetFullPath(args[1]);
+var options = new MoveOptions {
+    SkipSystemFiles = flags.Contains("--skip-system"),
+    SkipHiddenFiles = flags.Contains("--skip-hidden"),
+    ContinueOnError = flags.Contains("--continue-on-error"),
+    CopyOnFail = flags.Contains("--copy-on-fail")
+};
+
+string source = Path.GetFullPath(positional[0]);
+string destination = Path.GetFullPath(positional[1]);
 
 // Validation
 if (!Directory.Exists(source)) {
@@ -24,6 +47,10 @@ if (Directory.Exists(destination)) {
 AnsiConsole.MarkupLine($"[bold]FastMove[/]");
 AnsiConsole.MarkupLine($"  From: [blue]{Markup.Escape(source)}[/]");
 AnsiConsole.MarkupLine($"  To:   [blue]{Markup.Escape(destination)}[/]");
+if (options.SkipSystemFiles) AnsiConsole.MarkupLine("  [dim]Skipping system files[/]");
+if (options.SkipHiddenFiles) AnsiConsole.MarkupLine("  [dim]Skipping hidden files[/]");
+if (options.ContinueOnError) AnsiConsole.MarkupLine("  [dim]Continuing on errors[/]");
+if (options.CopyOnFail) AnsiConsole.MarkupLine("  [dim]Copy-on-fail mode (source preserved)[/]");
 AnsiConsole.WriteLine();
 
 // Setup cancellation
@@ -51,11 +78,14 @@ try {
 
     // Cross volume: scan + copy + delete
     AnsiConsole.MarkupLine("[blue]Scanning source directory...[/]");
-    var scan = FileScanner.Scan(source, destination, cts.Token);
+    var scan = FileScanner.Scan(source, destination, options, cts.Token);
     ProgressDisplay.ShowScanResult(scan);
 
     if (scan.IsSourceUsb)
         AnsiConsole.MarkupLine("[yellow]USB/removable source detected — using optimized buffered pipeline[/]");
+
+    if (scan.SkippedCount > 0)
+        AnsiConsole.MarkupLine($"  [dim]Skipped {scan.SkippedCount} files (system/hidden)[/]");
 
     if (scan.FileCount == 0) {
         AnsiConsole.MarkupLine("[yellow]No files to move.[/]");
@@ -71,12 +101,19 @@ try {
 
     await ProgressDisplay.RunWithProgress(
         scan, tracker,
-        (t, ct) => mover.MoveCrossVolume(scan, t, ct),
+        (t, ct) => mover.MoveCrossVolume(scan, t, options, ct),
         cts.Token);
 
     stopwatch.Stop();
+
+    if (mover.FailedCount > 0) {
+        AnsiConsole.MarkupLine($"\n[yellow]{mover.FailedCount} file(s) failed to copy:[/]");
+        foreach (var f in mover.FailedFiles)
+            AnsiConsole.MarkupLine($"  [red]{Markup.Escape(f)}[/]");
+    }
+
     ProgressDisplay.ShowSummary(scan.TotalBytes, scan.FileCount, stopwatch.Elapsed, wasCancelled: false);
-    return 0;
+    return mover.FailedCount > 0 ? 1 : 0;
 } catch (OperationCanceledException) {
     stopwatch.Stop();
     ProgressDisplay.ShowSummary(0, 0, stopwatch.Elapsed, wasCancelled: true);

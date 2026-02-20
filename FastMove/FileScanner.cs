@@ -9,6 +9,7 @@ internal sealed class ScanResult {
     public int FileCount { get; init; }
     public int LargeFileCount { get; init; }
     public bool IsSourceUsb { get; init; }
+    public int SkippedCount { get; init; }
 }
 
 internal readonly record struct FileEntry(string RelativePath, long Size);
@@ -16,17 +17,25 @@ internal readonly record struct FileEntry(string RelativePath, long Size);
 internal static class FileScanner {
     private const long LargeFileThreshold = 100L * 1024 * 1024;
 
-    public static ScanResult Scan(string sourceRoot, string destinationRoot, CancellationToken ct) {
+    public static ScanResult Scan(string sourceRoot, string destinationRoot, CancellationToken ct)
+        => Scan(sourceRoot, destinationRoot, MoveOptions.Default, ct);
+
+    public static ScanResult Scan(string sourceRoot, string destinationRoot, MoveOptions options, CancellationToken ct) {
         var sourceDir = new DirectoryInfo(sourceRoot);
         var files = new List<FileEntry>();
         var directories = new List<string>();
         long totalBytes = 0;
         int largeCount = 0;
+        int skippedCount = 0;
         int scanned = 0;
 
         // Collect directories sorted parent-first (natural enumeration order)
         foreach (var dir in sourceDir.EnumerateDirectories("*", SearchOption.AllDirectories)) {
             ct.ThrowIfCancellationRequested();
+
+            if (ShouldSkip(dir.Attributes, options))
+                continue;
+
             var relativePath = Path.GetRelativePath(sourceRoot, dir.FullName);
             directories.Add(relativePath);
         }
@@ -35,6 +44,11 @@ internal static class FileScanner {
         foreach (var file in sourceDir.EnumerateFiles("*", SearchOption.AllDirectories)) {
             if (++scanned % 5000 == 0)
                 ct.ThrowIfCancellationRequested();
+
+            if (ShouldSkip(file.Attributes, options)) {
+                skippedCount++;
+                continue;
+            }
 
             var relativePath = Path.GetRelativePath(sourceRoot, file.FullName);
             var size = file.Length;
@@ -53,7 +67,16 @@ internal static class FileScanner {
             TotalBytes = totalBytes,
             FileCount = files.Count,
             LargeFileCount = largeCount,
-            IsSourceUsb = DriveDetection.IsRemovableDrive(sourceRoot)
+            IsSourceUsb = DriveDetection.IsRemovableDrive(sourceRoot),
+            SkippedCount = skippedCount
         };
+    }
+
+    private static bool ShouldSkip(FileAttributes attrs, MoveOptions options) {
+        if (options.SkipHiddenFiles && (attrs & FileAttributes.Hidden) != 0)
+            return true;
+        if (options.SkipSystemFiles && (attrs & FileAttributes.System) != 0)
+            return true;
+        return false;
     }
 }

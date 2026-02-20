@@ -40,8 +40,17 @@ dotnet test FastMove.Tests --filter "Category=Benchmark"
 ## Usage
 
 ```bash
-fastmove <source> <destination>
+fastmove [options] <source> <destination>
 ```
+
+**Options:**
+
+| Flag | Description |
+|------|-------------|
+| `--skip-system` | Skip system files |
+| `--skip-hidden` | Skip hidden files and directories |
+| `--continue-on-error` | Continue copying when individual files fail |
+| `--copy-on-fail` | If move fails, keep source intact (copy mode) |
 
 **Examples:**
 
@@ -51,6 +60,9 @@ fastmove D:\Projects\old-data E:\Archive\old-data
 
 # Move within the same drive (instant rename)
 fastmove C:\Users\me\Downloads\dataset C:\Data\dataset
+
+# Skip hidden/system files and continue on errors
+fastmove --skip-hidden --skip-system --continue-on-error D:\Data E:\Backup
 ```
 
 **Cancel:** Press `Ctrl+C` at any time. The source directory is preserved on cancellation.

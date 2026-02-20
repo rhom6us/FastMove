@@ -4,10 +4,18 @@ namespace FastMove;
 
 internal sealed class FileMover {
     private int _cancelFlag;
+    private int _failedCount;
+    private readonly List<string> _failedFiles = new();
 
     public void RequestCancel() => Interlocked.Exchange(ref _cancelFlag, 1);
 
     public bool IsCancelled => Volatile.Read(ref _cancelFlag) != 0;
+
+    public int FailedCount => Volatile.Read(ref _failedCount);
+
+    public IReadOnlyList<string> FailedFiles {
+        get { lock (_failedFiles) return _failedFiles.ToList(); }
+    }
 
     public static bool IsSameVolume(string source, string destination) {
         var sourceRoot = Path.GetPathRoot(Path.GetFullPath(source));
@@ -23,7 +31,10 @@ internal sealed class FileMover {
         Directory.Move(source, destination);
     }
 
-    public async Task MoveCrossVolume(ScanResult scan, ProgressTracker tracker, CancellationToken ct) {
+    public async Task MoveCrossVolume(ScanResult scan, ProgressTracker tracker, CancellationToken ct)
+        => await MoveCrossVolume(scan, tracker, MoveOptions.Default, ct);
+
+    public async Task MoveCrossVolume(ScanResult scan, ProgressTracker tracker, MoveOptions options, CancellationToken ct) {
         // Create directory structure at destination
         foreach (var relDir in scan.Directories) {
             ct.ThrowIfCancellationRequested();
@@ -43,12 +54,17 @@ internal sealed class FileMover {
                 },
                 async (file, innerCt) => {
                     innerCt.ThrowIfCancellationRequested();
-                    await UsbFileCopier.CopyFileAsync(
-                        Path.Combine(scan.SourceRoot, file.RelativePath),
-                        Path.Combine(scan.DestinationRoot, file.RelativePath),
-                        file.Size,
-                        tracker,
-                        innerCt);
+                    var src = Path.Combine(scan.SourceRoot, file.RelativePath);
+                    var dst = Path.Combine(scan.DestinationRoot, file.RelativePath);
+                    try {
+                        await UsbFileCopier.CopyFileAsync(src, dst, file.Size, tracker, innerCt);
+                    } catch (OperationCanceledException) {
+                        throw;
+                    } catch (Exception) when (options.ContinueOnError) {
+                        RecordFailure(file.RelativePath);
+                        tracker.AddBytes(file.Size - tracker.CurrentFileBytes);
+                        tracker.ReportFileComplete();
+                    }
                 });
         } else {
             // Local/network source: CopyFileEx with unbuffered I/O for large files
@@ -74,12 +90,9 @@ internal sealed class FileMover {
                     },
                     (file, innerCt) => {
                         innerCt.ThrowIfCancellationRequested();
-                        CopySingleFile(
-                            Path.Combine(scan.SourceRoot, file.RelativePath),
-                            Path.Combine(scan.DestinationRoot, file.RelativePath),
-                            file.Size,
-                            tracker,
-                            useUnbuffered: false);
+                        CopySingleFileWithOptions(
+                            scan.SourceRoot, scan.DestinationRoot,
+                            file, tracker, false, options);
                         return ValueTask.CompletedTask;
                     });
             }
@@ -87,18 +100,38 @@ internal sealed class FileMover {
             // Copy large files sequentially with unbuffered I/O
             foreach (var file in largeFiles) {
                 ct.ThrowIfCancellationRequested();
-                CopySingleFile(
-                    Path.Combine(scan.SourceRoot, file.RelativePath),
-                    Path.Combine(scan.DestinationRoot, file.RelativePath),
-                    file.Size,
-                    tracker,
-                    useUnbuffered: true);
+                CopySingleFileWithOptions(
+                    scan.SourceRoot, scan.DestinationRoot,
+                    file, tracker, true, options);
             }
         }
 
-        // All copies succeeded - delete source
+        // Delete source only if no failures, or if not continuing on error
         ct.ThrowIfCancellationRequested();
-        Directory.Delete(scan.SourceRoot, recursive: true);
+        if (FailedCount == 0) {
+            Directory.Delete(scan.SourceRoot, recursive: true);
+        } else if (options.CopyOnFail) {
+            // Copy-on-fail mode: don't delete source when there were errors
+        }
+    }
+
+    private void CopySingleFileWithOptions(string sourceRoot, string destRoot,
+        FileEntry file, ProgressTracker tracker, bool useUnbuffered, MoveOptions options) {
+        var src = Path.Combine(sourceRoot, file.RelativePath);
+        var dst = Path.Combine(destRoot, file.RelativePath);
+        try {
+            CopySingleFile(src, dst, file.Size, tracker, useUnbuffered);
+        } catch (OperationCanceledException) {
+            throw;
+        } catch (Exception) when (options.ContinueOnError) {
+            RecordFailure(file.RelativePath);
+            tracker.ReportFileComplete();
+        }
+    }
+
+    private void RecordFailure(string relativePath) {
+        Interlocked.Increment(ref _failedCount);
+        lock (_failedFiles) _failedFiles.Add(relativePath);
     }
 
     private void CopySingleFile(string sourceFile, string destFile, long fileSize,
