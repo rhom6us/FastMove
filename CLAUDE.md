@@ -10,7 +10,7 @@ Always prefer MCP tools over bash commands when available (filesystem MCPs over 
 
 ## Testing
 
-Always maintain feature parity in the tests. Every new feature or behavior change must have corresponding test coverage.
+Always adhere to Test-Driven Development (TDD): write failing tests first, then implement the minimal code to make them pass, and refactor as needed. Every new feature or behavior change must have corresponding test coverage.
 
 ## Commits
 
