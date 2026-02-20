@@ -54,6 +54,9 @@ try {
     var scan = FileScanner.Scan(source, destination, cts.Token);
     ProgressDisplay.ShowScanResult(scan);
 
+    if (scan.IsSourceUsb)
+        AnsiConsole.MarkupLine("[yellow]USB/removable source detected — using optimized buffered pipeline[/]");
+
     if (scan.FileCount == 0) {
         AnsiConsole.MarkupLine("[yellow]No files to move.[/]");
         // Still create the empty directory structure

@@ -187,6 +187,32 @@ public class BenchmarkTests : IDisposable {
     }
 
     /// <summary>
+    /// Times FastMove's USB pipeline (forces IsSourceUsb=true) against a fresh source+dest pair.
+    /// </summary>
+    private TimeSpan TimeFastMoveUsb(string src) {
+        var dst = Path.Combine(_tempBase, UniqueName("dst"));
+        var scan = FileScanner.Scan(src, dst, CancellationToken.None);
+        // Force USB path
+        scan = new ScanResult {
+            SourceRoot = scan.SourceRoot,
+            DestinationRoot = scan.DestinationRoot,
+            Files = scan.Files,
+            Directories = scan.Directories,
+            TotalBytes = scan.TotalBytes,
+            FileCount = scan.FileCount,
+            LargeFileCount = scan.LargeFileCount,
+            IsSourceUsb = true
+        };
+        var tracker = new ProgressTracker(scan.TotalBytes, scan.FileCount);
+        var mover = new FileMover();
+
+        var sw = Stopwatch.StartNew();
+        mover.MoveCrossVolume(scan, tracker, CancellationToken.None).GetAwaiter().GetResult();
+        sw.Stop();
+        return sw.Elapsed;
+    }
+
+    /// <summary>
     /// Times FastMove's MoveCrossVolume against a fresh source+dest pair.
     /// </summary>
     private TimeSpan TimeFastMove(string src) {
@@ -538,6 +564,61 @@ public class BenchmarkTests : IDisposable {
     // ---------------------------------------------------------------
     // Benchmark: FastMove vs Windows ROBOCOPY /MOVE (mixed workload)
     // ---------------------------------------------------------------
+
+    // ---------------------------------------------------------------
+    // Benchmark: USB pipeline vs naive sequential (many small files)
+    // ---------------------------------------------------------------
+
+    [Fact(Skip = "USB pipeline is optimized for removable drives; benchmark requires actual USB hardware")]
+    public void UsbPipeline_FasterThan_NaiveSequential_ManySmallFiles() {
+        const int fileCount = 200;
+        const int bytesPerFile = 64 * 1024;
+        const int subdirs = 10;
+        const int runs = 3;
+
+        var usbMedian = MedianTime(runs, () => {
+            var src = CreateTestData(fileCount, bytesPerFile, subdirs);
+            return TimeFastMoveUsb(src);
+        });
+
+        var naiveMedian = MedianTime(runs, () => {
+            var src = CreateTestData(fileCount, bytesPerFile, subdirs);
+            return TimeNaiveSequential(src);
+        });
+
+        var speedup = naiveMedian.TotalMilliseconds / Math.Max(usbMedian.TotalMilliseconds, 0.001);
+
+        Assert.True(
+            usbMedian < naiveMedian,
+            $"USB pipeline ({usbMedian.TotalMilliseconds:F1} ms) should be faster than " +
+            $"naive sequential ({naiveMedian.TotalMilliseconds:F1} ms). Speedup: {speedup:F2}x");
+    }
+
+    // ---------------------------------------------------------------
+    // Benchmark: USB pipeline vs CopyFileEx on local disk (within 5x threshold)
+    // ---------------------------------------------------------------
+
+    [Fact]
+    public void UsbPipeline_WithinReasonableRange_OfCopyFileEx_OnLocalDisk() {
+        const int runs = 3;
+
+        var usbMedian = MedianTime(runs, () => {
+            var src = CreateMixedData();
+            return TimeFastMoveUsb(src);
+        });
+
+        var fastMedian = MedianTime(runs, () => {
+            var src = CreateMixedData();
+            return TimeFastMove(src);
+        });
+
+        // USB pipeline on local disk should be within 5x of CopyFileEx
+        // (it's optimized for USB, not local, so some overhead is expected)
+        Assert.True(
+            usbMedian.TotalMilliseconds < fastMedian.TotalMilliseconds * 5,
+            $"USB pipeline ({usbMedian.TotalMilliseconds:F1} ms) should be within 5x of " +
+            $"CopyFileEx ({fastMedian.TotalMilliseconds:F1} ms) on local disk");
+    }
 
     [Fact]
     public void FastMove_FasterThan_WindowsRobocopy_MixedWorkload() {

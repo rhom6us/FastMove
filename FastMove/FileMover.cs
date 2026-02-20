@@ -33,48 +33,67 @@ internal sealed class FileMover {
         // Also create the root destination directory
         Directory.CreateDirectory(scan.DestinationRoot);
 
-        // Partition files: large files sequential, small files parallel
-        const long largeThreshold = 100L * 1024 * 1024;
-        var largeFiles = new List<FileEntry>();
-        var smallFiles = new List<FileEntry>();
-
-        foreach (var file in scan.Files) {
-            if (file.Size >= largeThreshold)
-                largeFiles.Add(file);
-            else
-                smallFiles.Add(file);
-        }
-
-        // Copy small files in parallel
-        if (smallFiles.Count > 0) {
-            var parallelism = Math.Clamp(Environment.ProcessorCount, 2, 16);
+        if (scan.IsSourceUsb) {
+            // USB/removable source: use buffered async pipeline with reduced parallelism
             await Parallel.ForEachAsync(
-                smallFiles,
+                scan.Files,
                 new ParallelOptions {
-                    MaxDegreeOfParallelism = parallelism,
+                    MaxDegreeOfParallelism = 3,
                     CancellationToken = ct
                 },
-                (file, innerCt) => {
+                async (file, innerCt) => {
                     innerCt.ThrowIfCancellationRequested();
-                    CopySingleFile(
+                    await UsbFileCopier.CopyFileAsync(
                         Path.Combine(scan.SourceRoot, file.RelativePath),
                         Path.Combine(scan.DestinationRoot, file.RelativePath),
                         file.Size,
                         tracker,
-                        useUnbuffered: false);
-                    return ValueTask.CompletedTask;
+                        innerCt);
                 });
-        }
+        } else {
+            // Local/network source: CopyFileEx with unbuffered I/O for large files
+            const long largeThreshold = 100L * 1024 * 1024;
+            var largeFiles = new List<FileEntry>();
+            var smallFiles = new List<FileEntry>();
 
-        // Copy large files sequentially with unbuffered I/O
-        foreach (var file in largeFiles) {
-            ct.ThrowIfCancellationRequested();
-            CopySingleFile(
-                Path.Combine(scan.SourceRoot, file.RelativePath),
-                Path.Combine(scan.DestinationRoot, file.RelativePath),
-                file.Size,
-                tracker,
-                useUnbuffered: true);
+            foreach (var file in scan.Files) {
+                if (file.Size >= largeThreshold)
+                    largeFiles.Add(file);
+                else
+                    smallFiles.Add(file);
+            }
+
+            // Copy small files in parallel
+            if (smallFiles.Count > 0) {
+                var parallelism = Math.Clamp(Environment.ProcessorCount, 2, 16);
+                await Parallel.ForEachAsync(
+                    smallFiles,
+                    new ParallelOptions {
+                        MaxDegreeOfParallelism = parallelism,
+                        CancellationToken = ct
+                    },
+                    (file, innerCt) => {
+                        innerCt.ThrowIfCancellationRequested();
+                        CopySingleFile(
+                            Path.Combine(scan.SourceRoot, file.RelativePath),
+                            Path.Combine(scan.DestinationRoot, file.RelativePath),
+                            file.Size,
+                            tracker,
+                            useUnbuffered: false);
+                        return ValueTask.CompletedTask;
+                    });
+            }
+
+            // Copy large files sequentially with unbuffered I/O
+            foreach (var file in largeFiles) {
+                ct.ThrowIfCancellationRequested();
+                CopySingleFile(
+                    Path.Combine(scan.SourceRoot, file.RelativePath),
+                    Path.Combine(scan.DestinationRoot, file.RelativePath),
+                    file.Size,
+                    tracker,
+                    useUnbuffered: true);
+            }
         }
 
         // All copies succeeded - delete source

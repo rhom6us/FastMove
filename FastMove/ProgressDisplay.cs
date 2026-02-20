@@ -63,7 +63,7 @@ internal static class ProgressDisplay {
     public static void ShowScanResult(ScanResult scan) {
         var sizeStr = FormatBytes(scan.TotalBytes);
         AnsiConsole.MarkupLine($"  Found [green]{scan.FileCount}[/] files ({sizeStr}) in [green]{scan.Directories.Count}[/] directories");
-        if (scan.LargeFileCount > 0)
+        if (scan.LargeFileCount > 0 && !scan.IsSourceUsb)
             AnsiConsole.MarkupLine($"  [yellow]{scan.LargeFileCount}[/] large files (>100 MB) will use unbuffered I/O");
         AnsiConsole.WriteLine();
     }

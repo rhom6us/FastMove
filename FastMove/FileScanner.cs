@@ -8,6 +8,7 @@ internal sealed class ScanResult {
     public long TotalBytes { get; init; }
     public int FileCount { get; init; }
     public int LargeFileCount { get; init; }
+    public bool IsSourceUsb { get; init; }
 }
 
 internal readonly record struct FileEntry(string RelativePath, long Size);
@@ -51,7 +52,8 @@ internal static class FileScanner {
             Directories = directories,
             TotalBytes = totalBytes,
             FileCount = files.Count,
-            LargeFileCount = largeCount
+            LargeFileCount = largeCount,
+            IsSourceUsb = DriveDetection.IsRemovableDrive(sourceRoot)
         };
     }
 }
