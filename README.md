@@ -33,13 +33,13 @@ All benchmarks are enforced by the test suite — the build fails if FastMove is
 
 Run benchmarks yourself:
 
-```
+```bash
 dotnet test FastMove.Tests --filter "Category=Benchmark"
 ```
 
 ## Usage
 
-```
+```bash
 fastmove <source> <destination>
 ```
 
