@@ -16,20 +16,20 @@ FastMove uses kernel-level `CopyFileEx` P/Invoke with parallel I/O, unbuffered l
 
 ## Benchmarks
 
-All benchmarks are enforced by the test suite — the build fails if FastMove is not faster.
+All benchmarks are enforced by the test suite — the build fails if FastMove is not faster. Median of 3 runs after warmup, Windows 10 x64.
 
-| Scenario | FastMove vs | Result |
-|---|---|---|
-| 200 small files (64 KB) | `File.Copy` sequential | **Faster** |
-| 200 small files (64 KB) | XCOPY | **Faster** |
-| 200 small files (64 KB) | ROBOCOPY /MOVE | **Faster** |
-| 50 MB single file | 4 KB stream copy | **Faster** |
-| 50 MB single file | XCOPY | **Faster** |
-| 50 MB single file | ROBOCOPY /MOVE | **Faster** |
-| Mixed workload (85 files) | `File.Copy` sequential | **Faster** |
-| Mixed workload (85 files) | XCOPY | **Faster** |
-| Mixed workload (85 files) | ROBOCOPY /MOVE | **Faster** |
-| Same-volume rename | Copy + delete | **>10x faster** |
+| Scenario | FastMove | Baseline | Speedup |
+|---|---|---|---|
+| 200 x 64 KB files vs `File.Copy` | 347 ms | 536 ms | **1.5x** |
+| 200 x 64 KB files vs XCOPY | 278 ms | 953 ms | **3.4x** |
+| 200 x 64 KB files vs ROBOCOPY | 236 ms | 381 ms | **1.6x** |
+| 1 x 50 MB file vs 4 KB stream | 51 ms | 216 ms | **4.2x** |
+| 1 x 50 MB file vs XCOPY | 27 ms | 172 ms | **6.4x** |
+| 1 x 50 MB file vs ROBOCOPY | 28 ms | 114 ms | **4.1x** |
+| Mixed (85 files) vs `File.Copy` | 159 ms | 188 ms | **1.2x** |
+| Mixed (85 files) vs XCOPY | 1254 ms | 2566 ms | **2.0x** |
+| Mixed (85 files) vs ROBOCOPY | 152 ms | 1784 ms | **11.7x** |
+| Same-volume rename (100 files) | 2 ms | 916 ms | **378x** |
 
 Run benchmarks yourself:
 
