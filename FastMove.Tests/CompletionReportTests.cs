@@ -55,7 +55,7 @@ public class CompletionReportTests : IDisposable {
         Directory.CreateDirectory(dst);
         File.WriteAllBytes(Path.Combine(dst, "existing.bin"), new byte[1]);
 
-        var options = new MoveOptions { SkipHiddenFiles = true };
+        var options = new MoveOptions { AttributesToSkip = FileAttributes.Hidden };
         var scan = FileScanner.Scan(src, dst, options, CancellationToken.None);
         var tracker = new ProgressTracker(scan.TotalBytes, scan.FileCount);
         var mover = new FileMover();
@@ -67,7 +67,7 @@ public class CompletionReportTests : IDisposable {
 
         // Scanner skipped hidden.bin, mover skipped existing.bin
         Assert.Contains("Skipped files (2):", text);
-        Assert.Contains("hidden", text);
+        Assert.Contains("Hidden", text);
         Assert.Contains("already exists at destination", text);
     }
 

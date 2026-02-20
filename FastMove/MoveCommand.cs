@@ -21,8 +21,7 @@ internal sealed class MoveCommand : AsyncCommand<MoveSettings> {
         AnsiConsole.MarkupLine($"[bold]FastMove[/]");
         AnsiConsole.MarkupLine($"  From: [blue]{Markup.Escape(source)}[/]");
         AnsiConsole.MarkupLine($"  To:   [blue]{Markup.Escape(destination)}[/]");
-        if (options.SkipSystemFiles) AnsiConsole.MarkupLine("  [dim]Skipping system files[/]");
-        if (options.SkipHiddenFiles) AnsiConsole.MarkupLine("  [dim]Skipping hidden files[/]");
+        if (options.AttributesToSkip != 0) AnsiConsole.MarkupLine($"  [dim]Skipping files with attributes: {Markup.Escape(options.AttributesToSkip.ToString())}[/]");
         if (options.TerminateOnError) AnsiConsole.MarkupLine("  [dim]Terminating on first error[/]");
         if (options.PreserveSource) AnsiConsole.MarkupLine("  [dim]Preserving source (copy mode)[/]");
         if (options.Overwrite) AnsiConsole.MarkupLine("  [dim]Overwriting existing files[/]");
@@ -63,7 +62,7 @@ internal sealed class MoveCommand : AsyncCommand<MoveSettings> {
                 AnsiConsole.MarkupLine("[yellow]USB/removable source detected — using optimized buffered pipeline[/]");
 
             if (scan.SkippedCount > 0)
-                AnsiConsole.MarkupLine($"  [dim]Skipped {scan.SkippedCount} files (system/hidden)[/]");
+                AnsiConsole.MarkupLine($"  [dim]Skipped {scan.SkippedCount} file(s) due to attributes[/]");
 
             if (scan.FileCount == 0) {
                 AnsiConsole.MarkupLine("[yellow]No files to move.[/]");

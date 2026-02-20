@@ -50,8 +50,8 @@ fastmove [options] <source> <destination>
 
 | Short | Long | Description |
 |-------|------|-------------|
-| `-s` | `--skip-system` | Skip system files |
-| | `--skip-hidden` | Skip hidden files and directories |
+| `-s` | `--skip <ATTRIBUTES>` | Skip files/directories with specified attributes. Accepts any `FileAttributes` enum name(s) (e.g. `Hidden`, `System`, `ReadOnly`). Can be repeated (`--skip Hidden --skip System`) or comma-separated (`--skip Hidden,System`). |
+| | `--no-ignore-inaccessible` | Surface access-denied errors instead of silently skipping inaccessible files/directories (default is to ignore them). |
 | `-t` | `--terminate-on-error` | Stop immediately on first error instead of continuing |
 | `-p` | `--preserve-source` | Keep source directory after copying (copy mode) |
 | `-o` | `--overwrite` | Overwrite existing files at destination instead of skipping |
@@ -74,8 +74,17 @@ fastmove D:\Projects\old-data E:\Archive\old-data
 # Move within the same drive (instant rename)
 fastmove C:\Users\me\Downloads\dataset C:\Data\dataset
 
-# Skip hidden/system files
-fastmove --skip-hidden --skip-system D:\Data E:\Backup
+# Skip hidden and system files (repeated flags)
+fastmove --skip Hidden --skip System D:\Data E:\Backup
+
+# Skip hidden and system files (comma-separated)
+fastmove --skip Hidden,System D:\Data E:\Backup
+
+# Skip read-only files
+fastmove --skip ReadOnly D:\Data E:\Backup
+
+# Surface access-denied errors instead of silently skipping
+fastmove --no-ignore-inaccessible D:\Data E:\Backup
 
 # Copy mode (preserve source)
 fastmove --preserve-source D:\Data E:\Backup

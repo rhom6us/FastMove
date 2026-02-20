@@ -21,14 +21,14 @@ public class FileFilteringTests : IDisposable {
         File.WriteAllBytes(hidden, new byte[200]);
         File.SetAttributes(hidden, FileAttributes.Hidden);
 
-        var options = new MoveOptions { SkipHiddenFiles = true };
+        var options = new MoveOptions { AttributesToSkip = FileAttributes.Hidden };
         var result = FileScanner.Scan(_tempDir, @"C:\fake", options, CancellationToken.None);
 
         Assert.Equal(1, result.FileCount);
         Assert.Equal(100, result.TotalBytes);
         Assert.Equal(1, result.SkippedCount);
         Assert.Single(result.SkippedFiles);
-        Assert.Equal("hidden", result.SkippedFiles[0].Reason);
+        Assert.Equal("Hidden", result.SkippedFiles[0].Reason);
     }
 
     [Fact]
@@ -39,14 +39,14 @@ public class FileFilteringTests : IDisposable {
         File.WriteAllBytes(system, new byte[200]);
         File.SetAttributes(system, FileAttributes.System);
 
-        var options = new MoveOptions { SkipSystemFiles = true };
+        var options = new MoveOptions { AttributesToSkip = FileAttributes.System };
         var result = FileScanner.Scan(_tempDir, @"C:\fake", options, CancellationToken.None);
 
         Assert.Equal(1, result.FileCount);
         Assert.Equal(100, result.TotalBytes);
         Assert.Equal(1, result.SkippedCount);
         Assert.Single(result.SkippedFiles);
-        Assert.Equal("system", result.SkippedFiles[0].Reason);
+        Assert.Equal("System", result.SkippedFiles[0].Reason);
     }
 
     [Fact]
@@ -59,7 +59,7 @@ public class FileFilteringTests : IDisposable {
         File.SetAttributes(hidden, FileAttributes.Hidden);
         File.SetAttributes(system, FileAttributes.System);
 
-        var options = new MoveOptions { SkipHiddenFiles = true, SkipSystemFiles = true };
+        var options = new MoveOptions { AttributesToSkip = FileAttributes.Hidden | FileAttributes.System };
         var result = FileScanner.Scan(_tempDir, @"C:\fake", options, CancellationToken.None);
 
         Assert.Equal(1, result.FileCount);
@@ -89,7 +89,7 @@ public class FileFilteringTests : IDisposable {
         File.WriteAllBytes(Path.Combine(sub, "inside.bin"), new byte[100]);
         File.SetAttributes(sub, FileAttributes.Hidden | FileAttributes.Directory);
 
-        var options = new MoveOptions { SkipHiddenFiles = true };
+        var options = new MoveOptions { AttributesToSkip = FileAttributes.Hidden };
         var result = FileScanner.Scan(_tempDir, @"C:\fake", options, CancellationToken.None);
 
         Assert.Empty(result.Directories);
