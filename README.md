@@ -2,13 +2,14 @@
 
 High-performance Windows folder mover that outperforms XCOPY and ROBOCOPY.
 
-FastMove uses kernel-level `CopyFileEx` P/Invoke with parallel I/O, unbuffered large-file transfers, and a dedicated USB/removable-drive pipeline to move directories as fast as the hardware allows.
+FastMove uses kernel-level `CopyFileEx` P/Invoke with parallel I/O, unbuffered large-file transfers, and a dedicated USB/removable-drive pipeline to move directories as fast as the hardware allows. Strategy selection considers both source and destination drives, automatically tuning parallelism and I/O mode for the specific combination.
 
 ## Features
 
-- **Parallel small-file copies** via `CopyFileEx` with tuned thread count
-- **Unbuffered I/O** (`COPY_FILE_NO_BUFFERING`) for large files (>100 MB) to bypass OS cache
-- **USB-optimized pipeline** with double-buffered async reads, 1 MB buffers, `SequentialScan`, and destination pre-allocation — with automatic HDD vs SSD/flash sub-strategies
+- **Dual-drive strategy selection** — considers both source and destination drives to choose optimal parallelism, I/O mode, and copier for each combination
+- **Parallel small-file copies** via `CopyFileEx` with tuned thread count (CPU-clamped for local drives, capped at 3 for USB)
+- **Unbuffered I/O** (`COPY_FILE_NO_BUFFERING`) for large files (>100 MB) on local-to-local transfers to bypass OS cache (disabled when either drive is USB)
+- **USB-optimized pipeline** with double-buffered async reads, 1 MB buffers, `SequentialScan`, and destination pre-allocation — with automatic HDD vs SSD/flash sub-strategies triggered by either source or destination being USB
 - **Instant same-volume moves** via metadata rename
 - **Real-time progress** with transfer speed, labeled Elapsed/ETA columns, and per-file tracking (Spectre.Console)
 - **Strategy display** — shows the selected move strategy and rationale at startup
@@ -133,28 +134,32 @@ For cross-volume transfers, FastMove calls the Win32 `CopyFileEx`[^1] function d
 
 3. **Unbuffered I/O for large files.** The `COPY_FILE_NO_BUFFERING` flag performs the copy using unbuffered I/O, "bypassing system I/O cache resources"[^1]. This avoids polluting the OS file cache[^3] when moving large files (>100 MB) that won't be read again soon. Small files are copied with buffering enabled, since the overhead of cache-aligned sector reads outweighs the benefit at small sizes.
 
-Files are partitioned at the 100 MB threshold: small files are copied in parallel using `Parallel.ForEachAsync` (thread count clamped to `[2, ProcessorCount, 16]`), while large files are copied sequentially with `COPY_FILE_NO_BUFFERING` to saturate disk bandwidth without contention.
+For local-to-local transfers, files are partitioned at the 100 MB threshold: small files are copied in parallel using `Parallel.ForEachAsync` (thread count clamped to `[2, ProcessorCount, 16]`), while large files are copied sequentially with `COPY_FILE_NO_BUFFERING` to saturate disk bandwidth without contention. When either drive is USB, parallelism is capped at 3 and unbuffered I/O is disabled (see below).
 
 ### USB/removable drive optimization
 
-Research into USB drive I/O characteristics revealed that the standard `COPY_FILE_NO_BUFFERING` approach is counterproductive when the *source* is a USB drive. Unbuffered I/O disables the OS read-ahead prefetcher, which is critical for USB performance. As Raymond Chen explains[^4], `FILE_FLAG_SEQUENTIAL_SCAN` doubles the prefetch window and aggressively evicts already-read cache pages — exactly the access pattern USB reads need.
+FastMove detects USB/removable drives on **both** source and destination using a two-tier approach: `DriveInfo.DriveType == Removable` catches USB flash drives, then a PowerShell subprocess queries `Get-PhysicalDisk` for `BusType` to detect USB hard drives and SSDs that report as `Fixed`. (PowerShell is used instead of `System.Management` because the managed WMI library is incompatible with IL trimming.)
 
-FastMove detects USB/removable source drives using a two-tier approach: `DriveInfo.DriveType == Removable` catches USB flash drives, then a WMI fallback queries `MSFT_PhysicalDisk.BusType` to detect USB hard drives and SSDs that report as `Fixed`. Once a USB source is detected, FastMove switches to a dedicated pipeline:
+When **either** drive is USB, FastMove adjusts its strategy:
+
+- **Reduced parallelism** (3 threads vs up to 16). USB is a shared bus — too many concurrent transfers cause contention rather than throughput gains.
+- **No unbuffered I/O.** `COPY_FILE_NO_BUFFERING` bypasses the OS page cache, which hurts USB throughput. USB drives rely on OS write-back coalescing since most use "Quick Removal" policy with no device-level write caching.
+
+When the **source** is USB, FastMove additionally switches to a dedicated `UsbFileCopier`:
 
 - **Buffered reads with `SequentialScan`** to maximize OS read-ahead prefetching on the USB bus, instead of `NO_BUFFERING` which would disable it.
 - **1 MB buffers** instead of `CopyFileEx`'s ~64 KB default. USB drives benefit from larger transfer units that amortize per-request overhead.
-- **Double-buffered async pipelining** using the .NET `RandomAccess` API[^5]: `ReadAsync` fills buffer A while `WriteAsync` drains buffer B, then they swap. This keeps the USB bus continuously saturated rather than alternating idle/active.
-- **Destination pre-allocation** via `RandomAccess.SetLength` before writing, which reduces fragmentation[^6] by letting NTFS allocate contiguous extents up front.
-- **Reduced parallelism** (3 threads vs up to 16). USB is a shared bus — too many concurrent transfers cause contention and head thrashing rather than throughput gains.
+- **Double-buffered async pipelining** using the .NET `RandomAccess` API[^4]: `ReadAsync` fills buffer A while `WriteAsync` drains buffer B, then they swap. This keeps the USB bus continuously saturated rather than alternating idle/active.
+- **Destination pre-allocation** via `RandomAccess.SetLength` before writing, which reduces fragmentation[^5] by letting NTFS allocate contiguous extents up front.
 
 #### USB HDD sub-strategy
 
-USB spinning hard drives suffer 2–10x throughput loss when multiple large files are copied in parallel, because the mechanical head must seek between concurrent streams. FastMove detects USB HDDs via `MSFT_PhysicalDisk.MediaType` (HDD = 3, Unspecified = 0 treated conservatively as HDD, SSD = 4) and applies a sub-strategy:
+USB spinning hard drives suffer 2–10x throughput loss when multiple large files are copied in parallel, because the mechanical head must seek between concurrent streams. FastMove detects USB HDDs via `Get-PhysicalDisk` MediaType (HDD = 3, Unspecified = 0 treated conservatively as HDD, SSD = 4). When **either** drive is a USB HDD, the sub-strategy applies:
 
 - **Large files (≥100 MB):** copied serially (1-way) to avoid head thrashing
 - **Small files (<100 MB):** keep 3-way parallelism (per-file seek overhead is negligible)
 
-USB flash drives and SSDs use flat 3-way parallelism for all files, since they have no mechanical head.
+When USB Flash/SSD is involved but no HDD, all files use flat 3-way parallelism since there is no mechanical head.
 
 ### Cancellation architecture
 
@@ -167,9 +172,8 @@ A lock-free `ProgressTracker` uses `Interlocked` operations for all counters (by
 [^1]: [CopyFileExA function — Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-copyfileexa)
 [^2]: [CopyProgressRoutine callback — Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nc-winbase-lpprogress_routine)
 [^3]: [File Buffering — Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/fileio/file-buffering)
-[^4]: [Raymond Chen, "What does each flag for FILE_FLAG_SEQUENTIAL_SCAN do?" — The Old New Thing](https://devblogs.microsoft.com/oldnewthing/20120120-00/?p=8493)
-[^5]: [RandomAccess Class — Microsoft Learn](https://learn.microsoft.com/en-us/dotnet/api/system.io.randomaccess)
-[^6]: [Raymond Chen, "How can I pre-allocate a file?" — The Old New Thing](https://devblogs.microsoft.com/oldnewthing/20160714-00/?p=93875)
+[^4]: [RandomAccess Class — Microsoft Learn](https://learn.microsoft.com/en-us/dotnet/api/system.io.randomaccess)
+[^5]: [Raymond Chen, "How can I pre-allocate a file?" — The Old New Thing](https://devblogs.microsoft.com/oldnewthing/20160714-00/?p=93875)
 
 ## License
 

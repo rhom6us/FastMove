@@ -8,9 +8,10 @@ This document captures the complete functional requirements of the FastMove proj
 
 FastMove is a high-performance Windows command-line tool that moves or copies a source directory tree to a destination. It outperforms XCOPY, ROBOCOPY, and naive `File.Copy` approaches through a combination of:
 
+- Dual-drive strategy selection — considers both source and destination drives to choose optimal parallelism, copier, and I/O mode for each combination
 - Win32 `CopyFileEx` P/Invoke with per-chunk progress callbacks and instant kernel-level cancellation
-- Unbuffered I/O (`COPY_FILE_NO_BUFFERING`) for large files (≥100 MB) to avoid polluting the OS cache
-- Parallel small-file copying with `Parallel.ForEachAsync`, thread count clamped to `[2, ProcessorCount, 16]`
+- Unbuffered I/O (`COPY_FILE_NO_BUFFERING`) for large files (≥100 MB) on local-to-local transfers (disabled when either drive is USB)
+- Parallel small-file copying with `Parallel.ForEachAsync`, thread count clamped to `[2, ProcessorCount, 16]` for local drives or 3 when either drive is USB
 - A dedicated USB/removable-drive pipeline using 1 MB double-buffered async reads, `FileOptions.SequentialScan`, and destination pre-allocation via `RandomAccess.SetLength`
 - Instant same-volume moves via `Directory.Move` (metadata rename — no data copied)
 - Concurrent scanning and moving: directory enumeration completes synchronously (fast), then file enumeration streams entries into a `Channel<FileEntry>` while the mover starts consuming immediately
@@ -102,14 +103,14 @@ This is the main path for all cases not handled by instant rename.
 
 **Phase 0 — USB detection and strategy display:**
 - `MoveCommand` calls `DriveDetection.IsRemovableDrive()` on both source and destination, displaying "(USB/removable)" tags or "No USB/removable drives detected".
-- After scan setup, displays the selected strategy and rationale (e.g., "USB HDD pipeline", "USB Flash/SSD pipeline", "Cross-volume parallel copy").
+- After scan setup, displays the selected strategy using `eitherHdd` / `eitherUsb` logic (e.g., "USB HDD pipeline", "USB pipeline", "Cross-volume parallel copy").
 
 **Phase 1 — Synchronous directory enumeration (fast):**
 - `FileScanner.ScanStreaming()` synchronously enumerates all subdirectories using `EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = options.IgnoreInaccessible, AttributesToSkip = FileAttributes.None }`.
 - Directories whose `FileAttributes` match `options.AttributesToSkip` are skipped (not added to the list).
 - Directories are created at the destination as they are discovered, guaranteeing parent dirs exist before child files arrive at the mover.
-- `DriveDetection.IsRemovableDrive()` and `DriveDetection.IsUsbHdd()` are called to detect USB source type.
-- The `StreamingScan` object captures `IsSourceUsb` and `IsSourceUsbHdd` flags.
+- `DriveDetection.IsRemovableDrive()` and `DriveDetection.IsUsbHdd()` are called on **both** source and destination drives.
+- The `StreamingScan` object captures `IsSourceUsb`, `IsSourceUsbHdd`, `IsDestUsb`, and `IsDestUsbHdd` flags.
 
 **Phase 2 — Background file enumeration (concurrent with moving):**
 - A `BoundedChannel<FileEntry>(capacity: 256, SingleWriter: true, SingleReader: false, FullMode: Wait)` is created.
@@ -357,9 +358,9 @@ Strategy: <strategy name and rationale>
   Examples:
     "Same-volume metadata rename (destination doesn't exist, no data copy needed)"
     "Cross-volume merge (same volume but destination already exists)"
-    "USB HDD pipeline (serial large files to avoid head thrashing, 3-way small files)"
-    "USB Flash/SSD pipeline (1 MB double-buffered reads, 3-way parallelism)"
-    "Cross-volume parallel copy (different drives — N-way parallelism, unbuffered I/O for large files)"
+    "USB HDD pipeline (serial large files, 3-way small files)"
+    "USB pipeline (3-way parallelism, double-buffered I/O)"
+    "Cross-volume parallel copy (N-way parallelism, unbuffered I/O for large files)"
 Moving files...
 
 [Spectre.Console progress bars — two rows: overall + current file]
@@ -388,21 +389,21 @@ Move completed instantly! (N ms)
 MoveCommand
   ├─ DriveDetection.IsRemovableDrive(source/dest) → USB tags in header
   └─ FileScanner.ScanStreaming(source, dest, options, tracker, ct)
-       Phase 0 (sync): DriveDetection.IsRemovableDrive + IsUsbHdd → set IsSourceUsb, IsSourceUsbHdd
+       Phase 0 (sync): DriveDetection on both source + dest → set IsSource/IsDestUsb/UsbHdd
        Phase 1 (sync): populate StreamingScan.Directories, create dest dirs
        Phase 2 (background Task): enumerate files → Channel<FileEntry>
              ├─ RecordSkipped() → StreamingScan._skippedFiles
              └─ tracker.AddTotalBytes / IncrementTotalFiles + channel.Writer.WriteAsync
-       returns: StreamingScan { Directories, Files, Completion, IsSourceUsb, IsSourceUsbHdd }
-  └─ Strategy display (based on IsSourceUsbHdd, IsSourceUsb, IsSameVolume)
+       returns: StreamingScan { ..., IsSourceUsb, IsSourceUsbHdd, IsDestUsb, IsDestUsbHdd }
+  └─ Strategy display (based on eitherHdd, eitherUsb, IsSameVolume)
   └─ ProgressDisplay.RunWithProgress(tracker, copyAction, ct)     [streaming overload]
        └─ FileMover.MoveStreaming(streamingScan, tracker, options, ct)
+             Computes: eitherUsb, eitherHdd, useUsbCopier, serialLarge, parallelism, unbuffered
              ├─ CreateDirectory for each dir in streamingScan.Directories
-             ├─ USB HDD: serial large files + 3-way small files → UsbFileCopier
-             ├─ USB Flash/SSD: flat 3-way → UsbFileCopier
-             └─ Non-USB: FilterSmallFiles iterator → Parallel.ForEachAsync + sequential large files
-                   └─ CopySingleFileWithOptions → CopySingleFile → CopyFileEx P/Invoke
-                         └─ CopyProgressRoutine → tracker.AddBytes / SetCurrentFileProgress
+             ├─ USB source: UsbFileCopier (serial large if eitherHdd, else all parallel)
+             └─ Local source: CopyFileEx (serial large if eitherHdd or both local, else all parallel)
+                   Unbuffered I/O only when neither drive is USB
+                   └─ CopyProgressRoutine → tracker.AddBytes / SetCurrentFileProgress
   └─ await streamingScan.Completion   (ensure scanner finished)
   └─ streamingScan.ToScanResult(tracker)
   └─ CompletionReport(scanResult, mover, options, elapsed).Print()
@@ -416,7 +417,7 @@ MoveCommand
 - `TotalBytes = tracker.TotalBytes` (final accumulated total)
 - `FileCount = tracker.TotalFiles` (final count)
 - `LargeFileCount` — tracked via `RecordLargeFile()` calls during scan
-- `IsSourceUsb`, `IsSourceUsbHdd` — propagated from `StreamingScan`
+- `IsSourceUsb`, `IsSourceUsbHdd`, `IsDestUsb`, `IsDestUsbHdd` — propagated from `StreamingScan`
 - `SkippedFiles` — list of `(path, reason)` tuples populated during scan
 - `Files = []` (empty — files were streamed, not collected; `CompletionReport` does not read this field)
 - `Directories` — the fully-enumerated list from Phase 1
@@ -461,7 +462,7 @@ All tests are in `FastMove.Tests` and use xUnit. Test helper pattern: `IDisposab
 | `ErrorHandlingTests` | Default skips existing and continues (skips ≠ failures), `TerminateOnError` throws on real failure, all-success deletes source, failure preserves source. |
 | `CompletionReportTests` | Report includes failed files with reasons, skipped files with reasons, correct action string (`moved`/`copied`/`moved with errors`). |
 | `ProgressTrackerTests` | Initial state, `AddBytes`, `ReportFileComplete`, `SetCurrentFile`, thread-safety of `AddBytes` and `ReportFileComplete`. New: `ParameterlessConstructor_StartsAtZero`, `AddTotalBytes`, `IncrementTotalFiles`, `ConcurrentAddTotalBytes_IsThreadSafe`. |
-| `StreamingScanTests` | `ScanStreaming` empty dir, files stream, directories populated after completion, `ToScanResult` matches sync scan, skipped files recorded, tracker totals grow during enumeration, `IsSourceUsbHdd` propagated through `ToScanResult`. |
+| `StreamingScanTests` | `ScanStreaming` empty dir, files stream, directories populated after completion, `ToScanResult` matches sync scan, skipped files recorded, tracker totals grow during enumeration, `IsSourceUsbHdd` and `IsDestUsb`/`IsDestUsbHdd` propagated through `ToScanResult`. |
 | `StreamingMoveTests` | `MoveStreaming` copies all files + deletes source, preserves directory structure, empty subdirectories created, cancellation leaves source intact, `PreserveSource` keeps source. |
 | `UsbFileCopierTests` | USB copier copies files correctly, handles large files, handles empty files, updates tracker. |
 | `UsbCrossVolumeMoveTests` | USB path through `MoveCrossVolume` end-to-end. |
