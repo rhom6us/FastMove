@@ -30,7 +30,7 @@ FastMove.Tests/     — xUnit test project
 
 | File | Responsibility |
 |------|---------------|
-| `Program.cs` | Entry point; configures Spectre.Console.Cli `CommandApp<MoveCommand>`, sets app name `fastmove` and version `1.0.0` |
+| `Program.cs` | Entry point; configures Spectre.Console.Cli `CommandApp<MoveCommand>`, sets app name `fastmove` and version `1.0.0`. Includes global exception handler (`AppDomain.UnhandledException`, `TaskScheduler.UnobservedTaskException`, top-level try/catch) that writes to stderr. Enables `PropagateExceptions()` on `CommandApp`. |
 | `MoveCommand.cs` | `AsyncCommand<MoveSettings>` — orchestrates the full move pipeline |
 | `MoveSettings.cs` | Spectre.Console.Cli `CommandSettings` — declares CLI arguments and options, converts to `MoveOptions` |
 | `MoveOptions.cs` | Plain data record — options passed to `FileMover` and `FileScanner` |
@@ -39,9 +39,9 @@ FastMove.Tests/     — xUnit test project
 | `FileMover.cs` | `MoveCrossVolume()` (batch) and `MoveStreaming()` (streaming) — copies files, deletes source |
 | `UsbFileCopier.cs` | Double-buffered async file copier used for USB/removable sources |
 | `NativeMethods.cs` | P/Invoke bindings for `CopyFileEx`, `CopyProgressRoutine`, and related flags/enums |
-| `DriveDetection.cs` | `IsRemovableDrive(path)` — checks `DriveInfo.DriveType == DriveType.Removable` |
+| `DriveDetection.cs` | `IsRemovableDrive(path)` — checks `DriveInfo.DriveType == Removable` first, then falls back to WMI `MSFT_PhysicalDisk.BusType == 7` (USB) to detect USB HDDs/SSDs that report as `Fixed`. `IsUsbHdd(path)` — returns true when BusType is USB AND MediaType is HDD (3) or Unspecified (0). Shared `GetPhysicalDiskInfo()` helper queries both BusType and MediaType in one WMI call. |
 | `ProgressTracker.cs` | Thread-safe, lock-free progress state using `Interlocked` — tracks discovered totals and copied progress |
-| `ProgressDisplay.cs` | Spectre.Console progress rendering, ~20 Hz polling, streaming and batch overloads |
+| `ProgressDisplay.cs` | Spectre.Console progress rendering, ~20 Hz polling, streaming and batch overloads. Includes custom `LabeledElapsedColumn` (blue, "Elapsed") and `LabeledRemainingColumn` (yellow, "ETA") that replace the built-in time columns. Descriptions padded to fixed 48-char width to prevent column dancing. |
 | `CompletionReport.cs` | Post-move summary — prints to console, saves to file, exposes `GenerateText()` for tests |
 
 ---
@@ -100,12 +100,16 @@ internal sealed class MoveOptions {
 
 This is the main path for all cases not handled by instant rename.
 
+**Phase 0 — USB detection and strategy display:**
+- `MoveCommand` calls `DriveDetection.IsRemovableDrive()` on both source and destination, displaying "(USB/removable)" tags or "No USB/removable drives detected".
+- After scan setup, displays the selected strategy and rationale (e.g., "USB HDD pipeline", "USB Flash/SSD pipeline", "Cross-volume parallel copy").
+
 **Phase 1 — Synchronous directory enumeration (fast):**
 - `FileScanner.ScanStreaming()` synchronously enumerates all subdirectories using `EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = options.IgnoreInaccessible, AttributesToSkip = FileAttributes.None }`.
 - Directories whose `FileAttributes` match `options.AttributesToSkip` are skipped (not added to the list).
-- The full `Directories` list is available immediately before the method returns.
-- `DriveDetection.IsRemovableDrive()` is called to detect USB source.
-- `MoveCommand` prints the directory count and "moving files as they are discovered..." immediately.
+- Directories are created at the destination as they are discovered, guaranteeing parent dirs exist before child files arrive at the mover.
+- `DriveDetection.IsRemovableDrive()` and `DriveDetection.IsUsbHdd()` are called to detect USB source type.
+- The `StreamingScan` object captures `IsSourceUsb` and `IsSourceUsbHdd` flags.
 
 **Phase 2 — Background file enumeration (concurrent with moving):**
 - A `BoundedChannel<FileEntry>(capacity: 256, SingleWriter: true, SingleReader: false, FullMode: Wait)` is created.
@@ -129,9 +133,11 @@ This is the main path for all cases not handled by instant rename.
 
 ### 5.1 USB/Removable Source — `UsbFileCopier`
 
-**Triggered when:** `DriveDetection.IsRemovableDrive(sourceRoot)` returns true.
+**Triggered when:** `DriveDetection.IsRemovableDrive(sourceRoot)` returns true (via `DriveInfo.DriveType == Removable` or WMI `MSFT_PhysicalDisk.BusType == 7`).
 
-**In streaming path:** `Parallel.ForEachAsync(scan.Files.ReadAllAsync(ct), MaxDegreeOfParallelism: 3, ...)`.
+**USB HDD sub-strategy** (`scan.IsSourceUsbHdd == true`): Large files (≥100 MB) are copied serially to avoid head thrashing on spinning disks. Small files (<100 MB) keep 3-way parallelism. `IsUsbHdd` is true when BusType is USB AND MediaType is HDD (3) or Unspecified (0); Unspecified is treated conservatively as HDD because many USB enclosures don't report media type, while USB SSDs typically report MediaType 4.
+
+**USB Flash/SSD sub-strategy** (`scan.IsSourceUsb && !scan.IsSourceUsbHdd`): `Parallel.ForEachAsync(scan.Files.ReadAllAsync(ct), MaxDegreeOfParallelism: 3, ...)` — flat 3-way parallelism for all files.
 
 **`UsbFileCopier.CopyFileAsync()`:**
 - Opens source with `FileOptions.SequentialScan | FileOptions.Asynchronous` (maximizes OS read-ahead prefetching on the USB bus).
@@ -229,7 +235,7 @@ Files with a non-null skip reason are recorded in `StreamingScan._skippedFiles` 
 | `TotalFiles` | `IncrementTotalFiles()` — scanner | Progress display (description) |
 | `BytesCopied` | `AddBytes(delta)` — copy callbacks | Progress display (Value) |
 | `FilesCopied` | `ReportFileComplete()` — after each file | Progress display (description) |
-| `CurrentFileName` | `SetCurrentFile(name, size)` | Per-file progress bar |
+| `CurrentFileName` | `SetCurrentFile(name, size)` — receives relative path from source root, not just filename | Per-file progress bar |
 | `CurrentFileSize` | `SetCurrentFile(name, size)` | Per-file progress bar (MaxValue) |
 | `CurrentFileBytes` | `SetCurrentFileProgress(bytes)` | Per-file progress bar (Value) |
 
@@ -254,7 +260,9 @@ Two constructors:
 - Per-file bar: `fileTask.MaxValue = currentFileSize`, `fileTask.Value = currentFileBytes`, description = truncated filename (≤45 chars, `...` prefix if truncated).
 - Initial per-file description: `"Scanning..."` before any file starts.
 
-**Spectre.Console columns:** `TaskDescriptionColumn`, `ProgressBarColumn`, `PercentageColumn`, `DownloadedColumn`, `TransferSpeedColumn`, `RemainingTimeColumn`. AutoClear: false. HideCompleted: false.
+**Spectre.Console columns:** `TaskDescriptionColumn`, `ProgressBarColumn`, `PercentageColumn`, `DownloadedColumn`, `TransferSpeedColumn`, `LabeledElapsedColumn` (custom, blue, "Elapsed hh:mm:ss", width 16), `LabeledRemainingColumn` (custom, yellow, "ETA hh:mm:ss", width 12). AutoClear: false. HideCompleted: false. Both custom columns extend `ProgressColumn` with `NoWrap = true` and fixed `GetColumnWidth()`.
+
+**Fixed-width descriptions:** All per-file descriptions are padded/truncated to exactly 48 characters to prevent column dancing from variable-length filenames. Uses `FixedWidthName()` helper that handles Spectre markup escaping.
 
 **Note on percentage during streaming:** Because `TotalBytes` grows as scanning proceeds, the percentage may decrease early in the operation (e.g., 50% drops to 5% as more files are discovered). This is expected and correct — the user sees work happening immediately.
 
@@ -314,18 +322,25 @@ Three output methods:
 
 ```
 FastMove
-  From: <source>
-  To:   <destination>
+  From: <source> (USB/removable)          ← if USB source detected
+  To:   <destination> (USB/removable)     ← if USB destination detected
+  No USB/removable drives detected        ← if neither is USB
   [dim]Skipping files with attributes: Hidden, System[/dim]   (if --skip used)
   [dim]Terminating on first error[/dim]                        (if --terminate-on-error)
   [dim]Preserving source (copy mode)[/dim]                     (if --preserve-source)
   [dim]Overwriting existing files[/dim]                        (if --overwrite)
 
-Scanning directories...
-  [yellow]USB/removable source detected — using optimized buffered pipeline[/yellow]  (if USB)
-  Found N director(y/ies) — moving files as they are discovered...
+Strategy: <strategy name and rationale>
+  Examples:
+    "Same-volume metadata rename (destination doesn't exist, no data copy needed)"
+    "Cross-volume merge (same volume but destination already exists)"
+    "USB HDD pipeline (serial large files to avoid head thrashing, 3-way small files)"
+    "USB Flash/SSD pipeline (1 MB double-buffered reads, 3-way parallelism)"
+    "Cross-volume parallel copy (different drives — N-way parallelism, unbuffered I/O for large files)"
+Moving files...
 
-[Spectre.Console progress bar — two rows: overall + current file]
+[Spectre.Console progress bars — two rows: overall + current file]
+  Columns: description (48 chars fixed) | bar | % | size | speed | Elapsed hh:mm:ss | ETA hh:mm:ss
 
   [dim]Skipped N file(s) due to attributes[/dim]   (if any skipped)
 
@@ -348,16 +363,20 @@ Move completed instantly! (N ms)
 
 ```
 MoveCommand
+  ├─ DriveDetection.IsRemovableDrive(source/dest) → USB tags in header
   └─ FileScanner.ScanStreaming(source, dest, options, tracker, ct)
-       Phase 1 (sync): populate StreamingScan.Directories, set IsSourceUsb
+       Phase 0 (sync): DriveDetection.IsRemovableDrive + IsUsbHdd → set IsSourceUsb, IsSourceUsbHdd
+       Phase 1 (sync): populate StreamingScan.Directories, create dest dirs
        Phase 2 (background Task): enumerate files → Channel<FileEntry>
              ├─ RecordSkipped() → StreamingScan._skippedFiles
              └─ tracker.AddTotalBytes / IncrementTotalFiles + channel.Writer.WriteAsync
-       returns: StreamingScan { Directories, Files (ChannelReader), Completion, IsSourceUsb }
+       returns: StreamingScan { Directories, Files, Completion, IsSourceUsb, IsSourceUsbHdd }
+  └─ Strategy display (based on IsSourceUsbHdd, IsSourceUsb, IsSameVolume)
   └─ ProgressDisplay.RunWithProgress(tracker, copyAction, ct)     [streaming overload]
        └─ FileMover.MoveStreaming(streamingScan, tracker, options, ct)
              ├─ CreateDirectory for each dir in streamingScan.Directories
-             ├─ USB path: Parallel.ForEachAsync(scan.Files.ReadAllAsync, 3) → UsbFileCopier
+             ├─ USB HDD: serial large files + 3-way small files → UsbFileCopier
+             ├─ USB Flash/SSD: flat 3-way → UsbFileCopier
              └─ Non-USB: FilterSmallFiles iterator → Parallel.ForEachAsync + sequential large files
                    └─ CopySingleFileWithOptions → CopySingleFile → CopyFileEx P/Invoke
                          └─ CopyProgressRoutine → tracker.AddBytes / SetCurrentFileProgress
@@ -374,6 +393,7 @@ MoveCommand
 - `TotalBytes = tracker.TotalBytes` (final accumulated total)
 - `FileCount = tracker.TotalFiles` (final count)
 - `LargeFileCount` — tracked via `RecordLargeFile()` calls during scan
+- `IsSourceUsb`, `IsSourceUsbHdd` — propagated from `StreamingScan`
 - `SkippedFiles` — list of `(path, reason)` tuples populated during scan
 - `Files = []` (empty — files were streamed, not collected; `CompletionReport` does not read this field)
 - `Directories` — the fully-enumerated list from Phase 1
@@ -418,11 +438,11 @@ All tests are in `FastMove.Tests` and use xUnit. Test helper pattern: `IDisposab
 | `ErrorHandlingTests` | Default skips existing and continues (skips ≠ failures), `TerminateOnError` throws on real failure, all-success deletes source, failure preserves source. |
 | `CompletionReportTests` | Report includes failed files with reasons, skipped files with reasons, correct action string (`moved`/`copied`/`moved with errors`). |
 | `ProgressTrackerTests` | Initial state, `AddBytes`, `ReportFileComplete`, `SetCurrentFile`, thread-safety of `AddBytes` and `ReportFileComplete`. New: `ParameterlessConstructor_StartsAtZero`, `AddTotalBytes`, `IncrementTotalFiles`, `ConcurrentAddTotalBytes_IsThreadSafe`. |
-| `StreamingScanTests` | `ScanStreaming` empty dir, files stream, directories populated synchronously, `ToScanResult` matches sync scan, skipped files recorded, tracker totals grow during enumeration. |
+| `StreamingScanTests` | `ScanStreaming` empty dir, files stream, directories populated after completion, `ToScanResult` matches sync scan, skipped files recorded, tracker totals grow during enumeration, `IsSourceUsbHdd` propagated through `ToScanResult`. |
 | `StreamingMoveTests` | `MoveStreaming` copies all files + deletes source, preserves directory structure, empty subdirectories created, cancellation leaves source intact, `PreserveSource` keeps source. |
 | `UsbFileCopierTests` | USB copier copies files correctly, handles large files, handles empty files, updates tracker. |
 | `UsbCrossVolumeMoveTests` | USB path through `MoveCrossVolume` end-to-end. |
-| `DriveDetectionTests` | `IsRemovableDrive` returns false for local paths, handles invalid paths. |
+| `DriveDetectionTests` | `IsRemovableDrive` returns false for local paths, handles invalid paths. `IsUsbHdd` returns false for local paths, handles invalid/empty paths. WMI BusType fallback detects USB HDDs/SSDs that report as `Fixed`. |
 | `TruncateNameTests` | `TruncateName` truncates long names with `...` prefix. |
 | `FormatBytesTests` | `FormatBytes` formats B/KB/MB/GB/TB correctly. |
 | `BenchmarkTests` | Performance benchmarks (see §15). USB benchmark skipped. |
@@ -447,6 +467,6 @@ These rules are enforced via `CLAUDE.md` and must be followed by any future sess
 
 - Target framework: `net8.0`
 - Runtime: `win-x64`
-- Dependencies: `Spectre.Console`, `Spectre.Console.Cli`
+- Dependencies: `Spectre.Console`, `Spectre.Console.Cli`, `System.Management` (WMI queries for USB drive detection)
 - Release publish: `dotnet publish FastMove -c Release -o ./publish` produces a single-file self-contained executable with ReadyToRun, partial trimming, TieredPGO, and speed-optimized codegen.
 - `System.Threading.Channels` is used for the streaming pipeline; it is included in the .NET 8 runtime — no additional package reference needed.

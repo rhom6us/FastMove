@@ -8,9 +8,11 @@ FastMove uses kernel-level `CopyFileEx` P/Invoke with parallel I/O, unbuffered l
 
 - **Parallel small-file copies** via `CopyFileEx` with tuned thread count
 - **Unbuffered I/O** (`COPY_FILE_NO_BUFFERING`) for large files (>100 MB) to bypass OS cache
-- **USB-optimized pipeline** with double-buffered async reads, 1 MB buffers, `SequentialScan`, and destination pre-allocation
+- **USB-optimized pipeline** with double-buffered async reads, 1 MB buffers, `SequentialScan`, and destination pre-allocation — with automatic HDD vs SSD/flash sub-strategies
 - **Instant same-volume moves** via metadata rename
-- **Real-time progress** with transfer speed, ETA, and per-file tracking (Spectre.Console)
+- **Real-time progress** with transfer speed, labeled Elapsed/ETA columns, and per-file tracking (Spectre.Console)
+- **Strategy display** — shows the selected move strategy and rationale at startup
+- **Global exception handler** — unhandled exceptions written to stderr for diagnostics
 - **Instant cancellation** via Ctrl+C (kernel-level `pbCancel` flag)
 - **CLI help** — auto-generated `--help` with all options via Spectre.Console.Cli
 - **Completion report** — summary of moved/skipped/failed files, optionally saved to file
@@ -137,7 +139,7 @@ Files are partitioned at the 100 MB threshold: small files are copied in paralle
 
 Research into USB drive I/O characteristics revealed that the standard `COPY_FILE_NO_BUFFERING` approach is counterproductive when the *source* is a USB drive. Unbuffered I/O disables the OS read-ahead prefetcher, which is critical for USB performance. As Raymond Chen explains[^4], `FILE_FLAG_SEQUENTIAL_SCAN` doubles the prefetch window and aggressively evicts already-read cache pages — exactly the access pattern USB reads need.
 
-When FastMove detects a removable source drive (via `DriveInfo.DriveType`), it switches to a dedicated pipeline:
+FastMove detects USB/removable source drives using a two-tier approach: `DriveInfo.DriveType == Removable` catches USB flash drives, then a WMI fallback queries `MSFT_PhysicalDisk.BusType` to detect USB hard drives and SSDs that report as `Fixed`. Once a USB source is detected, FastMove switches to a dedicated pipeline:
 
 - **Buffered reads with `SequentialScan`** to maximize OS read-ahead prefetching on the USB bus, instead of `NO_BUFFERING` which would disable it.
 - **1 MB buffers** instead of `CopyFileEx`'s ~64 KB default. USB drives benefit from larger transfer units that amortize per-request overhead.
@@ -145,13 +147,22 @@ When FastMove detects a removable source drive (via `DriveInfo.DriveType`), it s
 - **Destination pre-allocation** via `RandomAccess.SetLength` before writing, which reduces fragmentation[^6] by letting NTFS allocate contiguous extents up front.
 - **Reduced parallelism** (3 threads vs up to 16). USB is a shared bus — too many concurrent transfers cause contention and head thrashing rather than throughput gains.
 
+#### USB HDD sub-strategy
+
+USB spinning hard drives suffer 2–10x throughput loss when multiple large files are copied in parallel, because the mechanical head must seek between concurrent streams. FastMove detects USB HDDs via `MSFT_PhysicalDisk.MediaType` (HDD = 3, Unspecified = 0 treated conservatively as HDD, SSD = 4) and applies a sub-strategy:
+
+- **Large files (≥100 MB):** copied serially (1-way) to avoid head thrashing
+- **Small files (<100 MB):** keep 3-way parallelism (per-file seek overhead is negligible)
+
+USB flash drives and SSDs use flat 3-way parallelism for all files, since they have no mechanical head.
+
 ### Cancellation architecture
 
 FastMove uses a dual cancellation mechanism. The `pbCancel` integer flag (shared by reference across all `CopyFileEx` calls) provides kernel-level cancellation that aborts the current copy mid-transfer. A standard `CancellationToken` is passed to `Parallel.ForEachAsync` to prevent new files from starting. When the user presses Ctrl+C, both are triggered simultaneously, so the response is effectively instant — no waiting for a multi-megabyte buffer to finish flushing.
 
 ### Progress tracking
 
-A lock-free `ProgressTracker` uses `Interlocked` operations for all counters (bytes copied, files completed, current file progress). The Spectre.Console UI thread polls at 20 Hz to update the two progress bars (overall and current file) without any locking contention with the copy threads.
+A lock-free `ProgressTracker` uses `Interlocked` operations for all counters (bytes copied, files completed, current file progress). The Spectre.Console UI thread polls at 20 Hz to update the two progress bars (overall and current file) without any locking contention with the copy threads. Progress descriptions show the relative path from the source root (padded to a fixed 48-character width to prevent column dancing), with labeled "Elapsed" and "ETA" time columns in distinct colors.
 
 [^1]: [CopyFileExA function — Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-copyfileexa)
 [^2]: [CopyProgressRoutine callback — Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nc-winbase-lpprogress_routine)
