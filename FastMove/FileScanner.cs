@@ -9,6 +9,7 @@ internal sealed class ScanResult {
     public int FileCount { get; init; }
     public int LargeFileCount { get; init; }
     public bool IsSourceUsb { get; init; }
+    public bool IsSourceUsbHdd { get; init; }
     public int SkippedCount { get; init; }
     public List<(string Path, string Reason)> SkippedFiles { get; init; } = new();
 }
@@ -78,6 +79,7 @@ internal static class FileScanner {
             FileCount = files.Count,
             LargeFileCount = largeCount,
             IsSourceUsb = DriveDetection.IsRemovableDrive(sourceRoot),
+            IsSourceUsbHdd = DriveDetection.IsUsbHdd(sourceRoot),
             SkippedCount = skippedFiles.Count,
             SkippedFiles = skippedFiles
         };
@@ -105,22 +107,16 @@ internal static class FileScanner {
         var sourceDir = new DirectoryInfo(sourceRoot);
         var directories = new List<string>();
 
-        // Phase 1: synchronous directory enumeration (fast — no stat calls per file)
+        // USB detection: DriveInfo check + WMI fallback for USB HDDs/SSDs
+        bool isUsb = DriveDetection.IsRemovableDrive(sourceRoot);
+        bool isUsbHdd = isUsb && DriveDetection.IsUsbHdd(sourceRoot);
+
         var enumOptions = new EnumerationOptions {
             RecurseSubdirectories = true,
             IgnoreInaccessible = options.IgnoreInaccessible,
             AttributesToSkip = FileAttributes.None
         };
 
-        foreach (var dir in sourceDir.EnumerateDirectories("*", enumOptions)) {
-            ct.ThrowIfCancellationRequested();
-            if (ShouldSkip(dir.Attributes, options)) continue;
-            directories.Add(Path.GetRelativePath(sourceRoot, dir.FullName));
-        }
-
-        bool isUsb = DriveDetection.IsRemovableDrive(sourceRoot);
-
-        // Phase 2: background file enumeration streaming into a bounded channel
         var channel = System.Threading.Channels.Channel.CreateBounded<FileEntry>(
             new System.Threading.Channels.BoundedChannelOptions(256) {
                 SingleWriter = true,
@@ -132,35 +128,51 @@ internal static class FileScanner {
             SourceRoot = sourceRoot,
             DestinationRoot = destinationRoot,
             IsSourceUsb = isUsb,
+            IsSourceUsbHdd = isUsbHdd,
             Directories = directories,
             Files = channel.Reader
         };
 
-        // Start scanner in background — captures result and channel via closure
+        // Single background pass: directories + files via EnumerateFileSystemInfos
+        // Directories are created at the destination as discovered, guaranteeing
+        // parent dirs exist before child files arrive at the mover.
         result.Completion = Task.Run(async () => {
             try {
+                Directory.CreateDirectory(destinationRoot);
                 int scanned = 0;
-                foreach (var file in sourceDir.EnumerateFiles("*", enumOptions)) {
+
+                foreach (var entry in sourceDir.EnumerateFileSystemInfos("*", enumOptions)) {
                     if (++scanned % 5000 == 0)
                         ct.ThrowIfCancellationRequested();
 
-                    var skipReason = GetSkipReason(file.Attributes, options);
-                    if (skipReason != null) {
-                        result.RecordSkipped(
-                            Path.GetRelativePath(sourceRoot, file.FullName), skipReason);
+                    if (entry is DirectoryInfo dir) {
+                        if (!ShouldSkip(dir.Attributes, options)) {
+                            var relPath = Path.GetRelativePath(sourceRoot, dir.FullName);
+                            directories.Add(relPath);
+                            Directory.CreateDirectory(Path.Combine(destinationRoot, relPath));
+                        }
                         continue;
                     }
 
-                    var size = file.Length;
-                    var entry = new FileEntry(Path.GetRelativePath(sourceRoot, file.FullName), size);
+                    if (entry is FileInfo file) {
+                        var skipReason = GetSkipReason(file.Attributes, options);
+                        if (skipReason != null) {
+                            result.RecordSkipped(
+                                Path.GetRelativePath(sourceRoot, file.FullName), skipReason);
+                            continue;
+                        }
 
-                    // Update tracker totals BEFORE writing so they're always >= bytes-copied
-                    tracker.AddTotalBytes(size);
-                    tracker.IncrementTotalFiles();
-                    if (size >= LargeFileThreshold)
-                        result.RecordLargeFile();
+                        var size = file.Length;
+                        var fileEntry = new FileEntry(Path.GetRelativePath(sourceRoot, file.FullName), size);
 
-                    await channel.Writer.WriteAsync(entry, ct);
+                        // Update tracker totals BEFORE writing so they're always >= bytes-copied
+                        tracker.AddTotalBytes(size);
+                        tracker.IncrementTotalFiles();
+                        if (size >= LargeFileThreshold)
+                            result.RecordLargeFile();
+
+                        await channel.Writer.WriteAsync(fileEntry, ct);
+                    }
                 }
                 channel.Writer.Complete();
             } catch (Exception ex) {

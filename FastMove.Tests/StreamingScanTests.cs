@@ -49,20 +49,29 @@ public class StreamingScanTests : IDisposable {
     }
 
     [Fact]
-    public async Task ScanStreaming_DirectoriesPopulatedBeforeReturn() {
+    public async Task ScanStreaming_DirectoriesPopulatedAfterCompletion() {
         Directory.CreateDirectory(Path.Combine(_tempDir, "sub1"));
         Directory.CreateDirectory(Path.Combine(_tempDir, "sub2"));
 
-        var tracker = new ProgressTracker();
-        var scan = FileScanner.ScanStreaming(_tempDir, @"C:\fake", MoveOptions.Default, tracker, CancellationToken.None);
+        var destDir = Path.Combine(Path.GetTempPath(), "fastmove_ss_dst_" + Guid.NewGuid().ToString("N"));
+        try {
+            var tracker = new ProgressTracker();
+            var scan = FileScanner.ScanStreaming(_tempDir, destDir, MoveOptions.Default, tracker, CancellationToken.None);
 
-        // Directories should already be populated synchronously
-        Assert.Equal(2, scan.Directories.Count);
-        Assert.Contains("sub1", scan.Directories);
-        Assert.Contains("sub2", scan.Directories);
+            await foreach (var _ in scan.Files.ReadAllAsync()) { }
+            await scan.Completion;
 
-        await foreach (var _ in scan.Files.ReadAllAsync()) { }
-        await scan.Completion;
+            // Directories populated after completion
+            Assert.Equal(2, scan.Directories.Count);
+            Assert.Contains("sub1", scan.Directories);
+            Assert.Contains("sub2", scan.Directories);
+
+            // Directories created at destination by scanner
+            Assert.True(Directory.Exists(Path.Combine(destDir, "sub1")));
+            Assert.True(Directory.Exists(Path.Combine(destDir, "sub2")));
+        } finally {
+            if (Directory.Exists(destDir)) Directory.Delete(destDir, true);
+        }
     }
 
     [Fact]
@@ -106,6 +115,23 @@ public class StreamingScanTests : IDisposable {
         Assert.Equal(1, result.FileCount);
         Assert.Equal(1, result.SkippedCount);
         Assert.Equal("Hidden", result.SkippedFiles[0].Reason);
+    }
+
+    [Fact]
+    public async Task ScanStreaming_ToScanResult_PropagatesIsSourceUsbHdd() {
+        File.WriteAllBytes(Path.Combine(_tempDir, "file.bin"), new byte[100]);
+
+        var tracker = new ProgressTracker();
+        var scan = FileScanner.ScanStreaming(_tempDir, @"C:\fake", MoveOptions.Default, tracker, CancellationToken.None);
+
+        await foreach (var _ in scan.Files.ReadAllAsync()) { }
+        await scan.Completion;
+
+        var result = scan.ToScanResult(tracker);
+
+        // Local temp dir should not be USB HDD
+        Assert.Equal(scan.IsSourceUsbHdd, result.IsSourceUsbHdd);
+        Assert.False(result.IsSourceUsbHdd);
     }
 
     [Fact]

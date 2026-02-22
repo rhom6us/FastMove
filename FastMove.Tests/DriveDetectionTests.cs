@@ -31,4 +31,28 @@ public class DriveDetectionTests {
 
         Assert.True(DriveDetection.IsRemovableDrive(@"E:\"));
     }
+
+    [Fact]
+    public void UsbHdd_DetectedCorrectly() {
+        // E:\ is a USB-attached external HDD (WD 10SPZX, BusType=USB, MediaType=HDD)
+        if (!Directory.Exists(@"E:\"))
+            return; // skip if E: not present on this machine
+
+        Assert.True(DriveDetection.IsUsbHdd(@"E:\"));
+    }
+
+    [Fact]
+    public void LocalDrive_IsNotUsbHdd() {
+        Assert.False(DriveDetection.IsUsbHdd(@"C:\Windows"));
+    }
+
+    [Fact]
+    public void InvalidPath_IsNotUsbHdd() {
+        Assert.False(DriveDetection.IsUsbHdd(@"ZZ:\nonexistent"));
+    }
+
+    [Fact]
+    public void EmptyString_IsNotUsbHdd() {
+        Assert.False(DriveDetection.IsUsbHdd(string.Empty));
+    }
 }
