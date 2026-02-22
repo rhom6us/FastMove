@@ -21,4 +21,14 @@ public class DriveDetectionTests {
     public void UncPath_ReturnsFalse() {
         Assert.False(DriveDetection.IsRemovableDrive(@"\\server\share\folder"));
     }
+
+    [Fact]
+    public void UsbBusType_DetectedAsRemovable() {
+        // E:\ is a USB-attached external HDD that reports DriveType.Fixed
+        // but has BusType=USB — should still be detected as removable
+        if (!Directory.Exists(@"E:\"))
+            return; // skip if E: not present on this machine
+
+        Assert.True(DriveDetection.IsRemovableDrive(@"E:\"));
+    }
 }
