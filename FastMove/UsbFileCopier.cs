@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace FastMove;
 
 /// <summary>
@@ -9,9 +11,9 @@ internal static class UsbFileCopier {
     private const int BufferSize = 1024 * 1024; // 1 MB
 
     public static async Task CopyFileAsync(
-        string sourceFile, string destFile, long fileSize,
+        string sourceFile, string destFile, string relativePath, long fileSize,
         ProgressTracker tracker, CancellationToken ct) {
-        tracker.SetCurrentFile(Path.GetFileName(sourceFile), fileSize);
+        tracker.SetCurrentFile(relativePath, fileSize);
 
         if (fileSize == 0) {
             // Handle empty files - just create them
@@ -37,41 +39,46 @@ internal static class UsbFileCopier {
         // Pre-allocate destination to avoid fragmentation
         RandomAccess.SetLength(destHandle, fileSize);
 
-        var bufferA = new byte[BufferSize];
-        var bufferB = new byte[BufferSize];
-        long sourceOffset = 0;
-        long destOffset = 0;
+        var bufferA = ArrayPool<byte>.Shared.Rent(BufferSize);
+        var bufferB = ArrayPool<byte>.Shared.Rent(BufferSize);
+        try {
+            long sourceOffset = 0;
+            long destOffset = 0;
 
-        // Read first chunk
-        int bytesRead = await RandomAccess.ReadAsync(
-            sourceHandle, bufferA.AsMemory(), sourceOffset, ct);
-        sourceOffset += bytesRead;
-
-        while (bytesRead > 0) {
-            ct.ThrowIfCancellationRequested();
-
-            // Start writing current buffer, and reading into next buffer concurrently
-            var writeTask = RandomAccess.WriteAsync(
-                destHandle, bufferA.AsMemory(0, bytesRead), destOffset, ct);
-            long writtenBytes = bytesRead;
-            destOffset += bytesRead;
-
-            // Read next chunk into bufferB while write is in progress
-            var readTask = sourceOffset < fileSize
-                ? RandomAccess.ReadAsync(sourceHandle, bufferB.AsMemory(), sourceOffset, ct)
-                : ValueTask.FromResult(0);
-
-            await writeTask;
-            tracker.AddBytes(writtenBytes);
-            tracker.SetCurrentFileProgress(destOffset);
-
-            bytesRead = await readTask;
+            // Read first chunk
+            int bytesRead = await RandomAccess.ReadAsync(
+                sourceHandle, bufferA.AsMemory(0, BufferSize), sourceOffset, ct);
             sourceOffset += bytesRead;
 
-            // Swap buffers
-            (bufferA, bufferB) = (bufferB, bufferA);
-        }
+            while (bytesRead > 0) {
+                ct.ThrowIfCancellationRequested();
 
-        tracker.ReportFileComplete();
+                // Start writing current buffer, and reading into next buffer concurrently
+                var writeTask = RandomAccess.WriteAsync(
+                    destHandle, bufferA.AsMemory(0, bytesRead), destOffset, ct);
+                long writtenBytes = bytesRead;
+                destOffset += bytesRead;
+
+                // Read next chunk into bufferB while write is in progress
+                var readTask = sourceOffset < fileSize
+                    ? RandomAccess.ReadAsync(sourceHandle, bufferB.AsMemory(0, BufferSize), sourceOffset, ct)
+                    : ValueTask.FromResult(0);
+
+                await writeTask;
+                tracker.AddBytes(writtenBytes);
+                tracker.SetCurrentFileProgress(destOffset);
+
+                bytesRead = await readTask;
+                sourceOffset += bytesRead;
+
+                // Swap buffers
+                (bufferA, bufferB) = (bufferB, bufferA);
+            }
+
+            tracker.ReportFileComplete();
+        } finally {
+            ArrayPool<byte>.Shared.Return(bufferA);
+            ArrayPool<byte>.Shared.Return(bufferB);
+        }
     }
 }

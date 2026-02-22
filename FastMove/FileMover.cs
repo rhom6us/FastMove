@@ -72,7 +72,7 @@ internal sealed class FileMover {
                     }
 
                     try {
-                        await UsbFileCopier.CopyFileAsync(src, dst, file.Size, tracker, innerCt);
+                        await UsbFileCopier.CopyFileAsync(src, dst, file.RelativePath, file.Size, tracker, innerCt);
                     } catch (OperationCanceledException) {
                         throw;
                     } catch (Exception ex) when (!options.TerminateOnError) {
@@ -141,7 +141,7 @@ internal sealed class FileMover {
         }
 
         try {
-            CopySingleFile(src, dst, file.Size, tracker, useUnbuffered, options.Overwrite);
+            CopySingleFile(src, dst, file.RelativePath, file.Size, tracker, useUnbuffered, options.Overwrite);
         } catch (OperationCanceledException) {
             throw;
         } catch (Exception ex) when (!options.TerminateOnError) {
@@ -151,12 +151,8 @@ internal sealed class FileMover {
     }
 
     public async Task MoveStreaming(StreamingScan scan, ProgressTracker tracker, MoveOptions options, CancellationToken ct) {
-        // Create directory structure (already fully enumerated synchronously)
-        Directory.CreateDirectory(scan.DestinationRoot);
-        foreach (var relDir in scan.Directories) {
-            ct.ThrowIfCancellationRequested();
-            Directory.CreateDirectory(Path.Combine(scan.DestinationRoot, relDir));
-        }
+        // Directories are created by the scanner as they're discovered —
+        // no pre-creation needed here.
 
         if (scan.IsSourceUsb) {
             // USB/removable source: stream directly with reduced parallelism
@@ -179,7 +175,7 @@ internal sealed class FileMover {
                     }
 
                     try {
-                        await UsbFileCopier.CopyFileAsync(src, dst, file.Size, tracker, innerCt);
+                        await UsbFileCopier.CopyFileAsync(src, dst, file.RelativePath, file.Size, tracker, innerCt);
                     } catch (OperationCanceledException) {
                         throw;
                     } catch (Exception ex) when (!options.TerminateOnError) {
@@ -245,9 +241,9 @@ internal sealed class FileMover {
         lock (_skippedExisting) _skippedExisting.Add(relativePath);
     }
 
-    private void CopySingleFile(string sourceFile, string destFile, long fileSize,
+    private void CopySingleFile(string sourceFile, string destFile, string relativePath, long fileSize,
         ProgressTracker tracker, bool useUnbuffered, bool overwrite = false) {
-        tracker.SetCurrentFile(Path.GetFileName(sourceFile), fileSize);
+        tracker.SetCurrentFile(relativePath, fileSize);
         long previousBytes = 0;
 
         // Must keep delegate alive for the duration of the P/Invoke call

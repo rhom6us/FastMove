@@ -22,7 +22,7 @@ public class UsbFileCopierTests : IDisposable {
         File.WriteAllBytes(src, data);
 
         var tracker = new ProgressTracker(data.Length, 1);
-        await UsbFileCopier.CopyFileAsync(src, dst, data.Length, tracker, CancellationToken.None);
+        await UsbFileCopier.CopyFileAsync(src, dst, Path.GetFileName(src), data.Length, tracker, CancellationToken.None);
 
         Assert.True(File.Exists(dst));
         Assert.Equal(data, File.ReadAllBytes(dst));
@@ -39,7 +39,7 @@ public class UsbFileCopierTests : IDisposable {
         File.WriteAllBytes(src, data);
 
         var tracker = new ProgressTracker(data.Length, 1);
-        await UsbFileCopier.CopyFileAsync(src, dst, data.Length, tracker, CancellationToken.None);
+        await UsbFileCopier.CopyFileAsync(src, dst, Path.GetFileName(src), data.Length, tracker, CancellationToken.None);
 
         Assert.True(File.Exists(dst));
         Assert.Equal(data, File.ReadAllBytes(dst));
@@ -52,7 +52,7 @@ public class UsbFileCopierTests : IDisposable {
         File.WriteAllBytes(src, Array.Empty<byte>());
 
         var tracker = new ProgressTracker(0, 1);
-        await UsbFileCopier.CopyFileAsync(src, dst, 0, tracker, CancellationToken.None);
+        await UsbFileCopier.CopyFileAsync(src, dst, Path.GetFileName(src), 0, tracker, CancellationToken.None);
 
         Assert.True(File.Exists(dst));
         Assert.Equal(0, new FileInfo(dst).Length);
@@ -69,7 +69,7 @@ public class UsbFileCopierTests : IDisposable {
         File.WriteAllBytes(src, data);
 
         var tracker = new ProgressTracker(data.Length, 1);
-        await UsbFileCopier.CopyFileAsync(src, dst, data.Length, tracker, CancellationToken.None);
+        await UsbFileCopier.CopyFileAsync(src, dst, Path.GetFileName(src), data.Length, tracker, CancellationToken.None);
 
         Assert.Equal(data, File.ReadAllBytes(dst));
     }
@@ -83,7 +83,7 @@ public class UsbFileCopierTests : IDisposable {
         File.WriteAllBytes(src, data);
 
         var tracker = new ProgressTracker(data.Length, 1);
-        await UsbFileCopier.CopyFileAsync(src, dst, data.Length, tracker, CancellationToken.None);
+        await UsbFileCopier.CopyFileAsync(src, dst, Path.GetFileName(src), data.Length, tracker, CancellationToken.None);
 
         Assert.Equal(data.Length, tracker.BytesCopied);
     }
@@ -102,7 +102,7 @@ public class UsbFileCopierTests : IDisposable {
 
         var tracker = new ProgressTracker(data.Length, 1);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => UsbFileCopier.CopyFileAsync(src, dst, data.Length, tracker, cts.Token));
+            () => UsbFileCopier.CopyFileAsync(src, dst, Path.GetFileName(src), data.Length, tracker, cts.Token));
     }
 
     [Fact]
@@ -115,7 +115,7 @@ public class UsbFileCopierTests : IDisposable {
         File.WriteAllBytes(src, data);
 
         var tracker = new ProgressTracker(data.Length, 1);
-        await UsbFileCopier.CopyFileAsync(src, dst, data.Length, tracker, CancellationToken.None);
+        await UsbFileCopier.CopyFileAsync(src, dst, Path.GetFileName(src), data.Length, tracker, CancellationToken.None);
 
         Assert.Equal(data, File.ReadAllBytes(dst));
     }
