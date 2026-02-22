@@ -44,29 +44,31 @@ internal sealed class MoveCommand : AsyncCommand<MoveSettings> {
             // Same volume: instant metadata rename (unless preserve-source, which needs a copy)
             if (FileMover.IsSameVolume(source, destination) && !options.PreserveSource) {
                 if (!Directory.Exists(destination)) {
+                    AnsiConsole.MarkupLine("[green]Strategy:[/] Same-volume metadata rename (destination doesn't exist, no data copy needed)");
                     ProgressDisplay.ShowSameVolumeMove(source, destination);
                     FileMover.MoveSameVolume(source, destination);
                     stopwatch.Stop();
                     ProgressDisplay.ShowSummary(0, 0, stopwatch.Elapsed, wasCancelled: false);
                     return 0;
                 }
-                // If destination exists on same volume, fall through to cross-volume merge logic
+                AnsiConsole.MarkupLine("[green]Strategy:[/] Cross-volume merge (same volume but destination already exists)");
             }
 
             // Cross volume (or merge): concurrent scan + move
-            // Phase 1 (sync, fast): enumerate directories
-            AnsiConsole.MarkupLine("[blue]Scanning directories...[/]");
             var tracker = new ProgressTracker();
             var streamingScan = FileScanner.ScanStreaming(source, destination, options, tracker, cts.Token);
 
-            if (streamingScan.IsSourceUsb)
-                AnsiConsole.MarkupLine("[yellow]USB/removable source detected — using optimized buffered pipeline[/]");
+            if (streamingScan.IsSourceUsb) {
+                AnsiConsole.MarkupLine("[green]Strategy:[/] USB buffered pipeline (removable source — 1 MB double-buffered reads, 3-way parallelism)");
+            } else if (!FileMover.IsSameVolume(source, destination)) {
+                var parallelism = Math.Clamp(Environment.ProcessorCount, 2, 16);
+                AnsiConsole.MarkupLine($"[green]Strategy:[/] Cross-volume parallel copy (different drives — {parallelism}-way parallelism, unbuffered I/O for large files)");
+            }
 
-            AnsiConsole.MarkupLine(
-                $"  Found [green]{streamingScan.Directories.Count}[/] director{(streamingScan.Directories.Count == 1 ? "y" : "ies")} — moving files as they are discovered...");
+            AnsiConsole.MarkupLine("[blue]Moving files...[/]");
             AnsiConsole.WriteLine();
 
-            // Phase 2: file enumeration runs in background while mover starts immediately
+            // Scan + move run concurrently — files start copying immediately
             await ProgressDisplay.RunWithProgress(
                 tracker,
                 (t, ct) => mover.MoveStreaming(streamingScan, t, options, ct),
