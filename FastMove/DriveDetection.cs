@@ -1,5 +1,5 @@
-using System.Management;
-using System.Runtime.Versioning;
+using System.Diagnostics;
+using System.Text.Json;
 
 namespace FastMove;
 
@@ -7,13 +7,26 @@ internal static class DriveDetection {
     private const ushort BusTypeUsb = 7;
     private const ushort MediaTypeUnspecified = 0;
     private const ushort MediaTypeHdd = 3;
-    private const ushort MediaTypeSsd = 4;
+
+    // PowerShell Get-PhysicalDisk returns BusType/MediaType as string names.
+    // Map the known names to their MSFT_PhysicalDisk numeric equivalents.
+    private static readonly Dictionary<string, ushort> BusTypeNames = new(StringComparer.OrdinalIgnoreCase) {
+        ["Unknown"] = 0, ["SCSI"] = 1, ["ATAPI"] = 2, ["ATA"] = 3,
+        ["1394"] = 4, ["SSA"] = 5, ["Fibre Channel"] = 6, ["USB"] = 7,
+        ["RAID"] = 8, ["iSCSI"] = 9, ["SAS"] = 10, ["SATA"] = 11,
+        ["SD"] = 12, ["MMC"] = 13, ["Virtual"] = 14, ["File Backed Virtual"] = 15,
+        ["Storage Spaces"] = 16, ["NVMe"] = 17, ["Microsoft Reserved"] = 18
+    };
+
+    private static readonly Dictionary<string, ushort> MediaTypeNames = new(StringComparer.OrdinalIgnoreCase) {
+        ["Unspecified"] = 0, ["HDD"] = 3, ["SSD"] = 4, ["SCM"] = 5
+    };
 
     /// <summary>
     /// Returns true if the given path resides on a USB/removable drive.
     /// Checks DriveInfo.DriveType first (catches USB flash drives), then
-    /// falls back to WMI MSFT_PhysicalDisk BusType to detect USB hard drives
-    /// and SSDs that report as Fixed.
+    /// falls back to WMI via PowerShell to detect USB hard drives and SSDs
+    /// that report as Fixed.
     /// </summary>
     public static bool IsRemovableDrive(string path) {
         try {
@@ -61,50 +74,64 @@ internal static class DriveDetection {
         }
     }
 
-    [SupportedOSPlatform("windows")]
+    /// <summary>
+    /// Queries WMI via PowerShell subprocess to get BusType and MediaType
+    /// for the physical disk backing the given drive letter. Uses a subprocess
+    /// instead of System.Management because the managed WMI library is
+    /// incompatible with IL trimming (delegate COM stubs get stripped).
+    /// </summary>
     private static (ushort BusType, ushort MediaType)? GetPhysicalDiskInfo(string driveRoot) {
         try {
-            var letter = driveRoot.TrimEnd('\\');
-            int? diskNumber = GetDiskNumberForDrive(letter);
-            if (diskNumber == null)
+            var letter = driveRoot.TrimEnd('\\').TrimEnd(':');
+
+            // Single PowerShell command that:
+            // 1. Gets the disk number for the drive letter via Get-Partition
+            // 2. Gets BusType and MediaType from Get-PhysicalDisk
+            // 3. Outputs as JSON for easy parsing
+            // BusType/MediaType are serialized as string names ("USB", "HDD", etc.)
+            // Uses -EncodedCommand (Base64 UTF-16LE) to avoid quoting/escaping issues.
+            var script = $"Get-Partition -DriveLetter '{letter}' -ErrorAction Stop | " +
+                         "ForEach-Object { Get-PhysicalDisk -DeviceNumber $_.DiskNumber -ErrorAction Stop } | " +
+                         "Select-Object -Property BusType,MediaType | ConvertTo-Json -Compress";
+            var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
+
+            var psi = new ProcessStartInfo {
+                FileName = "powershell.exe",
+                Arguments = $"-NoProfile -NonInteractive -EncodedCommand {encoded}",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+
+            using var proc = Process.Start(psi);
+            if (proc == null) return null;
+
+            var output = proc.StandardOutput.ReadToEnd();
+            proc.WaitForExit(5000);
+
+            if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(output))
                 return null;
 
-            var scope = new ManagementScope(@"\\.\root\Microsoft\Windows\Storage");
-            var query = new ObjectQuery("SELECT DeviceId, BusType, MediaType FROM MSFT_PhysicalDisk");
-            using var searcher = new ManagementObjectSearcher(scope, query);
-
-            foreach (ManagementObject disk in searcher.Get()) {
-                var devId = disk["DeviceId"]?.ToString();
-                if (devId != null && int.TryParse(devId, out int id) && id == diskNumber) {
-                    var busType = disk["BusType"];
-                    var mediaType = disk["MediaType"];
-                    return (
-                        busType != null ? Convert.ToUInt16(busType) : (ushort)0,
-                        mediaType != null ? Convert.ToUInt16(mediaType) : (ushort)0
-                    );
-                }
-            }
-            return null;
+            using var doc = JsonDocument.Parse(output);
+            var root = doc.RootElement;
+            var busType = ParseEnumValue(root.GetProperty("BusType"), BusTypeNames);
+            var mediaType = ParseEnumValue(root.GetProperty("MediaType"), MediaTypeNames);
+            return (busType, mediaType);
         } catch (Exception ex) {
-            Console.Error.WriteLine($"[WARN] WMI MSFT_PhysicalDisk query failed: {ex.Message}");
+            Console.Error.WriteLine($"[WARN] WMI query failed for {driveRoot}: {ex.Message}");
             return null;
         }
     }
 
-    [SupportedOSPlatform("windows")]
-    private static int? GetDiskNumberForDrive(string driveLetter) {
-        try {
-            using var searcher = new ManagementObjectSearcher(
-                $"ASSOCIATORS OF {{Win32_LogicalDisk.DeviceID='{driveLetter}'}} WHERE AssocClass=Win32_LogicalDiskToPartition");
-            foreach (ManagementObject partition in searcher.Get()) {
-                var diskIndex = partition["DiskIndex"];
-                if (diskIndex != null)
-                    return Convert.ToInt32(diskIndex);
-            }
-            return null;
-        } catch (Exception ex) {
-            Console.Error.WriteLine($"[WARN] WMI disk number query failed for {driveLetter}: {ex.Message}");
-            return null;
-        }
+    /// <summary>
+    /// Parses a JSON value that may be either a numeric ushort or a string enum name.
+    /// </summary>
+    private static ushort ParseEnumValue(JsonElement element, Dictionary<string, ushort> nameMap) {
+        if (element.ValueKind == JsonValueKind.Number)
+            return element.GetUInt16();
+
+        var name = element.GetString() ?? "";
+        return nameMap.TryGetValue(name, out var value) ? value : (ushort)0;
     }
 }
