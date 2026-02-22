@@ -1,8 +1,11 @@
 using Spectre.Console;
+using Spectre.Console.Rendering;
 
 namespace FastMove;
 
 internal static class ProgressDisplay {
+    private const int DescWidth = 48;
+
     public static async Task RunWithProgress(
         ScanResult scan,
         ProgressTracker tracker,
@@ -17,14 +20,14 @@ internal static class ProgressDisplay {
                 new PercentageColumn(),
                 new DownloadedColumn(),
                 new TransferSpeedColumn(),
-                new ElapsedTimeColumn(),
-                new RemainingTimeColumn())
+                new LabeledElapsedColumn(),
+                new LabeledRemainingColumn())
             .StartAsync(async ctx => {
                 var overallTask = ctx.AddTask(
-                    $"[bold]Moving {scan.FileCount} files[/]",
+                    PadMarkup($"Moving {scan.FileCount} files", bold: true),
                     maxValue: Math.Max(scan.TotalBytes, 1));
 
-                var fileTask = ctx.AddTask("Preparing...", maxValue: 100);
+                var fileTask = ctx.AddTask(PadPlain("Preparing..."), maxValue: 100);
 
                 var copyWork = copyAction(tracker, ct);
 
@@ -51,13 +54,13 @@ internal static class ProgressDisplay {
         var bytesCopied = tracker.BytesCopied;
         overallTask.Value = bytesCopied;
         overallTask.Description =
-            $"[bold]Moving {tracker.FilesCopied}/{scan.FileCount} files[/]";
+            PadMarkup($"Moving {tracker.FilesCopied}/{scan.FileCount} files", bold: true);
 
         var cfSize = tracker.CurrentFileSize;
         if (cfSize > 0) {
             fileTask.MaxValue = cfSize;
             fileTask.Value = Math.Min(tracker.CurrentFileBytes, cfSize);
-            fileTask.Description = TruncateName(tracker.CurrentFileName, 45);
+            fileTask.Description = FixedWidthName(tracker.CurrentFileName, DescWidth);
         }
     }
 
@@ -75,11 +78,11 @@ internal static class ProgressDisplay {
                 new PercentageColumn(),
                 new DownloadedColumn(),
                 new TransferSpeedColumn(),
-                new ElapsedTimeColumn(),
-                new RemainingTimeColumn())
+                new LabeledElapsedColumn(),
+                new LabeledRemainingColumn())
             .StartAsync(async ctx => {
-                var overallTask = ctx.AddTask("[bold]Moving files[/]", maxValue: 1);
-                var fileTask = ctx.AddTask("Scanning...", maxValue: 100);
+                var overallTask = ctx.AddTask(PadMarkup("Moving files", bold: true), maxValue: 1);
+                var fileTask = ctx.AddTask(PadPlain("Scanning..."), maxValue: 100);
 
                 var copyWork = copyAction(tracker, ct);
 
@@ -105,13 +108,13 @@ internal static class ProgressDisplay {
         overallTask.MaxValue = Math.Max(totalBytes, 1);
         overallTask.Value = tracker.BytesCopied;
         overallTask.Description =
-            $"[bold]Moving {tracker.FilesCopied}/{tracker.TotalFiles} files[/]";
+            PadMarkup($"Moving {tracker.FilesCopied}/{tracker.TotalFiles} files", bold: true);
 
         var cfSize = tracker.CurrentFileSize;
         if (cfSize > 0) {
             fileTask.MaxValue = cfSize;
             fileTask.Value = Math.Min(tracker.CurrentFileBytes, cfSize);
-            fileTask.Description = TruncateName(tracker.CurrentFileName, 45);
+            fileTask.Description = FixedWidthName(tracker.CurrentFileName, DescWidth);
         }
     }
 
@@ -150,6 +153,29 @@ internal static class ProgressDisplay {
         AnsiConsole.MarkupLine($"[red]Error:[/] {Markup.Escape(message)}");
     }
 
+    // Pad plain text to DescWidth, then Markup.Escape it
+    private static string PadPlain(string text) {
+        if (text.Length > DescWidth)
+            text = "..." + text[^(DescWidth - 3)..];
+        return Markup.Escape(text.PadRight(DescWidth));
+    }
+
+    // Pad plain text to DescWidth, wrap in [bold]
+    private static string PadMarkup(string text, bool bold) {
+        var padded = Markup.Escape(
+            text.Length > DescWidth
+                ? "..." + text[^(DescWidth - 3)..]
+                : text.PadRight(DescWidth));
+        return bold ? $"[bold]{padded}[/]" : padded;
+    }
+
+    // Truncate + pad a filename to exactly `width` visible characters
+    internal static string FixedWidthName(string name, int width) {
+        if (name.Length > width)
+            name = "..." + name[^(width - 3)..];
+        return Markup.Escape(name.PadRight(width));
+    }
+
     internal static string TruncateName(string name, int maxLen) {
         if (name.Length <= maxLen) return Markup.Escape(name);
         return Markup.Escape("..." + name[^(maxLen - 3)..]);
@@ -164,4 +190,34 @@ internal static class ProgressDisplay {
             _ => $"{bytes} B"
         };
     }
+}
+
+sealed class LabeledElapsedColumn : ProgressColumn {
+    protected override bool NoWrap => true;
+
+    public override IRenderable Render(RenderOptions options, ProgressTask task, TimeSpan deltaTime) {
+        var elapsed = task.ElapsedTime;
+        if (elapsed == null)
+            return new Markup("[dim]Elapsed --:--:--[/]");
+        if (elapsed.Value.TotalHours > 99)
+            return new Markup("[blue]Elapsed **:**:**[/]");
+        return new Markup($"[blue]Elapsed {elapsed.Value:hh\\:mm\\:ss}[/]");
+    }
+
+    public override int? GetColumnWidth(RenderOptions options) => 16;
+}
+
+sealed class LabeledRemainingColumn : ProgressColumn {
+    protected override bool NoWrap => true;
+
+    public override IRenderable Render(RenderOptions options, ProgressTask task, TimeSpan deltaTime) {
+        var remaining = task.RemainingTime;
+        if (remaining == null)
+            return new Markup("[dim]ETA --:--:--[/]");
+        if (remaining.Value.TotalHours > 99)
+            return new Markup("[yellow]ETA **:**:**[/]");
+        return new Markup($"[yellow]ETA {remaining.Value:hh\\:mm\\:ss}[/]");
+    }
+
+    public override int? GetColumnWidth(RenderOptions options) => 12;
 }
