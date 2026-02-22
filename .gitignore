@@ -5,3 +5,9 @@ obj/
 .vs/
 *.DotSettings.user
 publish/
+bash.exe.stackdump
+stderr-release.log
+stderr-test.log
+stderr.log
+.claude/settings.local.json
+.claude-statusline-command.sh
