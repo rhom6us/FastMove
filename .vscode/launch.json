@@ -13,6 +13,17 @@
             "stopAtEntry": false
         },
         {
+            "name": "FastMove Copy E to take2",
+            "type": "coreclr",
+            "request": "launch",
+            "preLaunchTask": "build",
+            "program": "${workspaceFolder}/FastMove/bin/Debug/net8.0/win-x64/fastmove.dll",
+            "args": ["E:\\", "D:\\mmmm\\take2", "--preserve-source"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "stopAtEntry": false
+        },
+        {
             "name": "FastMove (with args)",
             "type": "coreclr",
             "request": "launch",
