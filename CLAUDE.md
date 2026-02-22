@@ -6,7 +6,7 @@ Always use the [GitHub Flavored Markdown Spec](https://github.github.com/gfm/) f
 
 ## MCP Tools
 
-Always prefer MCP tools over bash commands when available (filesystem MCPs over cat/ls/find, etc.).
+YOU MUST always prefer MCP tools over bash commands when available (filesystem MCPs over cat/ls/find, etc.).
 
 ## Testing
 
@@ -14,4 +14,4 @@ Always adhere to Test-Driven Development (TDD): write failing tests first, then 
 
 ## Commits
 
-Always commit work upon completion of a task. Commits must be atomic — break them up if necessary so each commit represents a single logical change.
+YOU MUST always commit work upon completion of a task. Commits MUST BE atomic — break them up if necessary so each commit represents a single logical change.
