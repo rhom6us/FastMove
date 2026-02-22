@@ -23,6 +23,11 @@
     <PackageReference Include="Spectre.Console.Cli" Version="0.53.*" />
     <PackageReference Include="System.Management" Version="10.0.3" />
   </ItemGroup>
+  <!-- Preserve System.Management from trimming — it uses COM interop and reflection
+       for WMI queries that the trimmer cannot statically analyze -->
+  <ItemGroup>
+    <TrimmerRootAssembly Include="System.Management" />
+  </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="FastMove.Tests" />
   </ItemGroup>

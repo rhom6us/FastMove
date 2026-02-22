@@ -85,7 +85,8 @@ internal static class DriveDetection {
                 }
             }
             return null;
-        } catch {
+        } catch (Exception ex) {
+            Console.Error.WriteLine($"[WARN] WMI MSFT_PhysicalDisk query failed: {ex.Message}");
             return null;
         }
     }
@@ -101,7 +102,8 @@ internal static class DriveDetection {
                     return Convert.ToInt32(diskIndex);
             }
             return null;
-        } catch {
+        } catch (Exception ex) {
+            Console.Error.WriteLine($"[WARN] WMI disk number query failed for {driveLetter}: {ex.Message}");
             return null;
         }
     }
