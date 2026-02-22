@@ -63,13 +63,16 @@ internal sealed class MoveCommand : AsyncCommand<MoveSettings> {
             var tracker = new ProgressTracker();
             var streamingScan = FileScanner.ScanStreaming(source, destination, options, tracker, cts.Token);
 
-            if (streamingScan.IsSourceUsbHdd) {
-                AnsiConsole.MarkupLine("[green]Strategy:[/] USB HDD pipeline (serial large files to avoid head thrashing, 3-way small files)");
-            } else if (streamingScan.IsSourceUsb) {
-                AnsiConsole.MarkupLine("[green]Strategy:[/] USB Flash/SSD pipeline (1 MB double-buffered reads, 3-way parallelism)");
+            bool eitherUsb = streamingScan.IsSourceUsb || streamingScan.IsDestUsb;
+            bool eitherHdd = streamingScan.IsSourceUsbHdd || streamingScan.IsDestUsbHdd;
+
+            if (eitherHdd) {
+                AnsiConsole.MarkupLine("[green]Strategy:[/] USB HDD pipeline (serial large files, 3-way small files)");
+            } else if (eitherUsb) {
+                AnsiConsole.MarkupLine("[green]Strategy:[/] USB pipeline (3-way parallelism, double-buffered I/O)");
             } else if (!FileMover.IsSameVolume(source, destination)) {
                 var parallelism = Math.Clamp(Environment.ProcessorCount, 2, 16);
-                AnsiConsole.MarkupLine($"[green]Strategy:[/] Cross-volume parallel copy (different drives — {parallelism}-way parallelism, unbuffered I/O for large files)");
+                AnsiConsole.MarkupLine($"[green]Strategy:[/] Cross-volume parallel copy ({parallelism}-way parallelism, unbuffered I/O for large files)");
             }
 
             AnsiConsole.MarkupLine("[blue]Moving files...[/]");

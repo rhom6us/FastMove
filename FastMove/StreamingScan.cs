@@ -8,6 +8,8 @@ internal sealed class StreamingScan {
     public required string DestinationRoot { get; init; }
     public required bool IsSourceUsb { get; init; }
     public required bool IsSourceUsbHdd { get; init; }
+    public required bool IsDestUsb { get; init; }
+    public required bool IsDestUsbHdd { get; init; }
     public required List<string> Directories { get; init; }
     public required ChannelReader<FileEntry> Files { get; init; }
 
@@ -39,6 +41,8 @@ internal sealed class StreamingScan {
         LargeFileCount = Volatile.Read(ref _largeFileCount),
         IsSourceUsb = IsSourceUsb,
         IsSourceUsbHdd = IsSourceUsbHdd,
+        IsDestUsb = IsDestUsb,
+        IsDestUsbHdd = IsDestUsbHdd,
         SkippedCount = SkippedCount,
         SkippedFiles = _skippedFiles
     };

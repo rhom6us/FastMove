@@ -10,6 +10,8 @@ internal sealed class ScanResult {
     public int LargeFileCount { get; init; }
     public bool IsSourceUsb { get; init; }
     public bool IsSourceUsbHdd { get; init; }
+    public bool IsDestUsb { get; init; }
+    public bool IsDestUsbHdd { get; init; }
     public int SkippedCount { get; init; }
     public List<(string Path, string Reason)> SkippedFiles { get; init; } = new();
 }
@@ -80,6 +82,8 @@ internal static class FileScanner {
             LargeFileCount = largeCount,
             IsSourceUsb = DriveDetection.IsRemovableDrive(sourceRoot),
             IsSourceUsbHdd = DriveDetection.IsUsbHdd(sourceRoot),
+            IsDestUsb = DriveDetection.IsRemovableDrive(destinationRoot),
+            IsDestUsbHdd = DriveDetection.IsUsbHdd(destinationRoot),
             SkippedCount = skippedFiles.Count,
             SkippedFiles = skippedFiles
         };
@@ -107,9 +111,11 @@ internal static class FileScanner {
         var sourceDir = new DirectoryInfo(sourceRoot);
         var directories = new List<string>();
 
-        // USB detection: DriveInfo check + WMI fallback for USB HDDs/SSDs
+        // USB detection for both source and destination
         bool isUsb = DriveDetection.IsRemovableDrive(sourceRoot);
         bool isUsbHdd = isUsb && DriveDetection.IsUsbHdd(sourceRoot);
+        bool isDestUsb = DriveDetection.IsRemovableDrive(destinationRoot);
+        bool isDestUsbHdd = isDestUsb && DriveDetection.IsUsbHdd(destinationRoot);
 
         var enumOptions = new EnumerationOptions {
             RecurseSubdirectories = true,
@@ -129,6 +135,8 @@ internal static class FileScanner {
             DestinationRoot = destinationRoot,
             IsSourceUsb = isUsb,
             IsSourceUsbHdd = isUsbHdd,
+            IsDestUsb = isDestUsb,
+            IsDestUsbHdd = isDestUsbHdd,
             Directories = directories,
             Files = channel.Reader
         };

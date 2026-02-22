@@ -51,11 +51,19 @@ internal sealed class FileMover {
         // Also create the root destination directory
         Directory.CreateDirectory(scan.DestinationRoot);
 
-        if (scan.IsSourceUsb) {
+        // Strategy: consider both source and destination drive types
+        bool eitherUsb = scan.IsSourceUsb || scan.IsDestUsb;
+        bool eitherHdd = scan.IsSourceUsbHdd || scan.IsDestUsbHdd;
+        bool useUsbCopier = scan.IsSourceUsb;
+        bool serialLarge = eitherHdd || !eitherUsb;
+        int parallelism = eitherUsb ? 3 : Math.Clamp(Environment.ProcessorCount, 2, 16);
+        bool unbuffered = !eitherUsb;
+
+        if (useUsbCopier) {
             await CopyUsbFiles(scan.Files, scan.SourceRoot, scan.DestinationRoot,
-                scan.IsSourceUsbHdd, tracker, options, ct);
-        } else {
-            // Local/network source: CopyFileEx with unbuffered I/O for large files
+                serialLarge, parallelism, tracker, options, ct);
+        } else if (serialLarge) {
+            // Local/network source with serial large files (both local, or dest is USB HDD)
             const long largeThreshold = 100L * 1024 * 1024;
             var largeFiles = new List<FileEntry>();
             var smallFiles = new List<FileEntry>();
@@ -67,9 +75,7 @@ internal sealed class FileMover {
                     smallFiles.Add(file);
             }
 
-            // Copy small files in parallel
             if (smallFiles.Count > 0) {
-                var parallelism = Math.Clamp(Environment.ProcessorCount, 2, 16);
                 await Parallel.ForEachAsync(
                     smallFiles,
                     new ParallelOptions {
@@ -85,13 +91,27 @@ internal sealed class FileMover {
                     });
             }
 
-            // Copy large files sequentially with unbuffered I/O
             foreach (var file in largeFiles) {
                 ct.ThrowIfCancellationRequested();
                 CopySingleFileWithOptions(
                     scan.SourceRoot, scan.DestinationRoot,
-                    file, tracker, true, options);
+                    file, tracker, unbuffered, options);
             }
+        } else {
+            // Non-USB source, USB Flash/SSD dest (no HDD): all files parallel, no unbuffered
+            await Parallel.ForEachAsync(
+                scan.Files,
+                new ParallelOptions {
+                    MaxDegreeOfParallelism = parallelism,
+                    CancellationToken = ct
+                },
+                (file, innerCt) => {
+                    innerCt.ThrowIfCancellationRequested();
+                    CopySingleFileWithOptions(
+                        scan.SourceRoot, scan.DestinationRoot,
+                        file, tracker, false, options);
+                    return ValueTask.CompletedTask;
+                });
         }
 
         // Delete source only if no failures and not preserving source
@@ -127,17 +147,24 @@ internal sealed class FileMover {
         // Directories are created by the scanner as they're discovered —
         // no pre-creation needed here.
 
-        if (scan.IsSourceUsb) {
+        // Strategy: consider both source and destination drive types
+        bool eitherUsb = scan.IsSourceUsb || scan.IsDestUsb;
+        bool eitherHdd = scan.IsSourceUsbHdd || scan.IsDestUsbHdd;
+        bool useUsbCopier = scan.IsSourceUsb;
+        bool serialLarge = eitherHdd || !eitherUsb;
+        int parallelism = eitherUsb ? 3 : Math.Clamp(Environment.ProcessorCount, 2, 16);
+        bool unbuffered = !eitherUsb;
+
+        if (useUsbCopier) {
             await CopyUsbFiles(scan.Files.ReadAllAsync(ct), scan.SourceRoot, scan.DestinationRoot,
-                scan.IsSourceUsbHdd, tracker, options, ct);
-        } else {
-            // Local/network: small files stream in parallel, large files buffered then sequential
+                serialLarge, parallelism, tracker, options, ct);
+        } else if (serialLarge) {
+            // Local/network source with serial large files
             const long largeThreshold = 100L * 1024 * 1024;
             var largeFiles = new List<FileEntry>();
-            var parallelism = Math.Clamp(Environment.ProcessorCount, 2, 16);
 
             await Parallel.ForEachAsync(
-                FilterSmallFiles(scan.Files.ReadAllAsync(ct), largeFiles, largeThreshold),
+                FilterLargeFiles(scan.Files.ReadAllAsync(ct), largeFiles, largeThreshold),
                 new ParallelOptions {
                     MaxDegreeOfParallelism = parallelism,
                     CancellationToken = ct
@@ -150,13 +177,28 @@ internal sealed class FileMover {
                     return ValueTask.CompletedTask;
                 });
 
-            // Process buffered large files sequentially with unbuffered I/O
+            // Process buffered large files sequentially
             foreach (var file in largeFiles) {
                 ct.ThrowIfCancellationRequested();
                 CopySingleFileWithOptions(
                     scan.SourceRoot, scan.DestinationRoot,
-                    file, tracker, true, options);
+                    file, tracker, unbuffered, options);
             }
+        } else {
+            // Non-USB source, USB Flash/SSD dest (no HDD): all files parallel, no unbuffered
+            await Parallel.ForEachAsync(
+                scan.Files.ReadAllAsync(ct),
+                new ParallelOptions {
+                    MaxDegreeOfParallelism = parallelism,
+                    CancellationToken = ct
+                },
+                (file, innerCt) => {
+                    innerCt.ThrowIfCancellationRequested();
+                    CopySingleFileWithOptions(
+                        scan.SourceRoot, scan.DestinationRoot,
+                        file, tracker, false, options);
+                    return ValueTask.CompletedTask;
+                });
         }
 
         // Delete source only if no failures and not preserving source
@@ -167,8 +209,8 @@ internal sealed class FileMover {
 
     private async Task CopyUsbFiles(
         IEnumerable<FileEntry> files, string sourceRoot, string destRoot,
-        bool isHdd, ProgressTracker tracker, MoveOptions options, CancellationToken ct) {
-        if (isHdd) {
+        bool serialLarge, int parallelism, ProgressTracker tracker, MoveOptions options, CancellationToken ct) {
+        if (serialLarge) {
             const long largeThreshold = 100L * 1024 * 1024;
             var smallFiles = new List<FileEntry>();
             var largeFiles = new List<FileEntry>();
@@ -178,7 +220,7 @@ internal sealed class FileMover {
             }
 
             await Parallel.ForEachAsync(smallFiles,
-                new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = ct },
+                new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = ct },
                 async (file, innerCt) => await CopyUsbFile(sourceRoot, destRoot, file, tracker, options, innerCt));
 
             foreach (var file in largeFiles) {
@@ -187,36 +229,33 @@ internal sealed class FileMover {
             }
         } else {
             await Parallel.ForEachAsync(files,
-                new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = ct },
+                new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = ct },
                 async (file, innerCt) => await CopyUsbFile(sourceRoot, destRoot, file, tracker, options, innerCt));
         }
     }
 
     private async Task CopyUsbFiles(
         IAsyncEnumerable<FileEntry> files, string sourceRoot, string destRoot,
-        bool isHdd, ProgressTracker tracker, MoveOptions options, CancellationToken ct) {
-        if (isHdd) {
-            // USB HDD: copy large files serially to avoid head thrashing,
-            // small files with modest parallelism (seek cost per file is fixed)
+        bool serialLarge, int parallelism, ProgressTracker tracker, MoveOptions options, CancellationToken ct) {
+        if (serialLarge) {
+            // Serial large files to avoid head thrashing on USB HDD
             const long largeThreshold = 100L * 1024 * 1024;
             var largeFiles = new List<FileEntry>();
 
             await Parallel.ForEachAsync(
-                FilterSmallUsbFiles(files, largeFiles, largeThreshold),
-                new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = ct },
+                FilterLargeFiles(files, largeFiles, largeThreshold),
+                new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = ct },
                 async (file, innerCt) => await CopyUsbFile(
                     sourceRoot, destRoot, file, tracker, options, innerCt));
 
-            // Large files: serial to avoid head thrashing on spinning disk
             foreach (var file in largeFiles) {
                 ct.ThrowIfCancellationRequested();
                 await CopyUsbFile(sourceRoot, destRoot, file, tracker, options, ct);
             }
         } else {
-            // USB Flash/SSD: flat 3-way parallelism for all files
             await Parallel.ForEachAsync(
                 files,
-                new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = ct },
+                new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = ct },
                 async (file, innerCt) => await CopyUsbFile(
                     sourceRoot, destRoot, file, tracker, options, innerCt));
         }
@@ -247,20 +286,11 @@ internal sealed class FileMover {
         }
     }
 
-    private static async IAsyncEnumerable<FileEntry> FilterSmallUsbFiles(
-        IAsyncEnumerable<FileEntry> source,
-        List<FileEntry> largeBuffer,
-        long threshold,
-        [EnumeratorCancellation] CancellationToken ct = default) {
-        await foreach (var file in source.WithCancellation(ct)) {
-            if (file.Size >= threshold)
-                largeBuffer.Add(file);
-            else
-                yield return file;
-        }
-    }
-
-    private static async IAsyncEnumerable<FileEntry> FilterSmallFiles(
+    /// <summary>
+    /// Yields small files (below threshold) and buffers large files for later sequential processing.
+    /// Used by both CopyFileEx and UsbFileCopier paths when serial large file handling is needed.
+    /// </summary>
+    private static async IAsyncEnumerable<FileEntry> FilterLargeFiles(
         IAsyncEnumerable<FileEntry> source,
         List<FileEntry> largeBuffer,
         long threshold,

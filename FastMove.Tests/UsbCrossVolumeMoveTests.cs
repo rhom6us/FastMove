@@ -28,7 +28,9 @@ public class UsbCrossVolumeMoveTests : IDisposable {
             TotalBytes = scan.TotalBytes,
             FileCount = scan.FileCount,
             LargeFileCount = scan.LargeFileCount,
-            IsSourceUsb = true
+            IsSourceUsb = true,
+            IsDestUsb = scan.IsDestUsb,
+            IsDestUsbHdd = scan.IsDestUsbHdd
         };
     }
 

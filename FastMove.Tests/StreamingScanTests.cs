@@ -132,6 +132,10 @@ public class StreamingScanTests : IDisposable {
         // Local temp dir should not be USB HDD
         Assert.Equal(scan.IsSourceUsbHdd, result.IsSourceUsbHdd);
         Assert.False(result.IsSourceUsbHdd);
+
+        // Dest USB flags should also propagate
+        Assert.Equal(scan.IsDestUsb, result.IsDestUsb);
+        Assert.Equal(scan.IsDestUsbHdd, result.IsDestUsbHdd);
     }
 
     [Fact]

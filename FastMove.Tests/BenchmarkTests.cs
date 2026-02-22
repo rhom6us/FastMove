@@ -201,7 +201,9 @@ public class BenchmarkTests : IDisposable {
             TotalBytes = scan.TotalBytes,
             FileCount = scan.FileCount,
             LargeFileCount = scan.LargeFileCount,
-            IsSourceUsb = true
+            IsSourceUsb = true,
+            IsDestUsb = scan.IsDestUsb,
+            IsDestUsbHdd = scan.IsDestUsbHdd
         };
         var tracker = new ProgressTracker(scan.TotalBytes, scan.FileCount);
         var mover = new FileMover();

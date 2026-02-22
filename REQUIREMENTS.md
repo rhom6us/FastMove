@@ -39,7 +39,7 @@ FastMove.Tests/     — xUnit test project
 | `FileMover.cs` | `MoveCrossVolume()` (batch) and `MoveStreaming()` (streaming) — copies files, deletes source |
 | `UsbFileCopier.cs` | Double-buffered async file copier used for USB/removable sources |
 | `NativeMethods.cs` | P/Invoke bindings for `CopyFileEx`, `CopyProgressRoutine`, and related flags/enums |
-| `DriveDetection.cs` | `IsRemovableDrive(path)` — checks `DriveInfo.DriveType == Removable` first, then falls back to WMI `MSFT_PhysicalDisk.BusType == 7` (USB) to detect USB HDDs/SSDs that report as `Fixed`. `IsUsbHdd(path)` — returns true when BusType is USB AND MediaType is HDD (3) or Unspecified (0). Shared `GetPhysicalDiskInfo()` helper queries both BusType and MediaType in one WMI call. |
+| `DriveDetection.cs` | `IsRemovableDrive(path)` — checks `DriveInfo.DriveType == Removable` first, then falls back to PowerShell subprocess querying `Get-Partition` + `Get-PhysicalDisk` for `BusType == 7` (USB) to detect USB HDDs/SSDs that report as `Fixed`. `IsUsbHdd(path)` — returns true when BusType is USB AND MediaType is HDD (3) or Unspecified (0). Shared `GetPhysicalDiskInfo()` helper queries both BusType and MediaType via `-EncodedCommand` (Base64 UTF-16LE) and parses JSON output, mapping string enum names to numeric values. Uses PowerShell subprocess instead of `System.Management` because the managed WMI library is incompatible with IL trimming (delegate COM stubs get stripped). |
 | `ProgressTracker.cs` | Thread-safe, lock-free progress state using `Interlocked` — tracks discovered totals and copied progress |
 | `ProgressDisplay.cs` | Spectre.Console progress rendering, ~20 Hz polling, streaming and batch overloads. Includes custom `LabeledElapsedColumn` (blue, "Elapsed") and `LabeledRemainingColumn` (yellow, "ETA") that replace the built-in time columns. Descriptions padded to fixed 48-char width to prevent column dancing. |
 | `CompletionReport.cs` | Post-move summary — prints to console, saves to file, exposes `GenerateText()` for tests |
@@ -131,13 +131,40 @@ This is the main path for all cases not handled by instant rename.
 
 ## 5. Copy Strategies
 
-### 5.1 USB/Removable Source — `UsbFileCopier`
+Strategy selection considers **both** source and destination drives, choosing the approach that is fastest for the specific combination. The bottleneck drive (typically USB) dictates parallelism and large-file handling.
 
-**Triggered when:** `DriveDetection.IsRemovableDrive(sourceRoot)` returns true (via `DriveInfo.DriveType == Removable` or WMI `MSFT_PhysicalDisk.BusType == 7`).
+### 5.1 Drive Classifications
 
-**USB HDD sub-strategy** (`scan.IsSourceUsbHdd == true`): Large files (≥100 MB) are copied serially to avoid head thrashing on spinning disks. Small files (<100 MB) keep 3-way parallelism. `IsUsbHdd` is true when BusType is USB AND MediaType is HDD (3) or Unspecified (0); Unspecified is treated conservatively as HDD because many USB enclosures don't report media type, while USB SSDs typically report MediaType 4.
+| Classification | Detection |
+|---|---|
+| **Local** | Not USB (`DriveType.Fixed` with non-USB BusType, or network) |
+| **USB Flash/SSD** | `IsRemovableDrive=true` AND `IsUsbHdd=false` |
+| **USB HDD** | `IsRemovableDrive=true` AND `IsUsbHdd=true` (BusType=USB AND MediaType=HDD or Unspecified) |
 
-**USB Flash/SSD sub-strategy** (`scan.IsSourceUsb && !scan.IsSourceUsbHdd`): `Parallel.ForEachAsync(scan.Files.ReadAllAsync(ct), MaxDegreeOfParallelism: 3, ...)` — flat 3-way parallelism for all files.
+### 5.2 Strategy Matrix (Source × Destination)
+
+| Source | Destination | Parallelism | Large Files | Copier | Unbuffered |
+|---|---|---|---|---|---|
+| Local | Local | CPU-clamp(2–16) | Sequential | CopyFileEx | Yes (large) |
+| Local | USB Flash/SSD | 3 | Parallel (3-way) | CopyFileEx | No |
+| Local | USB HDD | 3 | Sequential | CopyFileEx | No |
+| USB Flash/SSD | Local | 3 | Parallel (3-way) | UsbFileCopier | N/A |
+| USB Flash/SSD | USB Flash/SSD | 3 | Parallel (3-way) | UsbFileCopier | N/A |
+| USB Flash/SSD | USB HDD | 3 | Sequential | UsbFileCopier | N/A |
+| USB HDD | Local | 3 | Sequential | UsbFileCopier | N/A |
+| USB HDD | USB Flash/SSD | 3 | Sequential | UsbFileCopier | N/A |
+| USB HDD | USB HDD | 3 | Sequential | UsbFileCopier | N/A |
+
+### 5.3 Decision Rules
+
+1. **Parallelism**: If either drive is USB → 3. Otherwise → `Math.Clamp(ProcessorCount, 2, 16)`. USB bus serialization makes high parallelism counterproductive — concurrent transfers contend for shared bandwidth.
+2. **Serial large files**: If either drive is a USB HDD → large files (≥100 MB) copied sequentially to avoid head thrashing. If both drives are local → sequential for unbuffered I/O. If USB Flash/SSD (no HDD) → parallel at same parallelism as small files.
+3. **Copier**: If source is USB → `UsbFileCopier` (SequentialScan, double-buffered, async). Otherwise → `CopyFileEx` (kernel copy, P/Invoke progress callback).
+4. **Unbuffered I/O**: Only on the CopyFileEx path (non-USB source), and only when **neither** drive is USB. `COPY_FILE_NO_BUFFERING` bypasses the OS page cache, which hurts USB throughput (USB drives rely on OS write-back coalescing since most use "Quick Removal" policy with no device-level write caching).
+
+### 5.4 `UsbFileCopier` — Double-Buffered Async Copier
+
+**Used when:** source is USB (any USB type). Copier choice is based on source only.
 
 **`UsbFileCopier.CopyFileAsync()`:**
 - Opens source with `FileOptions.SequentialScan | FileOptions.Asynchronous` (maximizes OS read-ahead prefetching on the USB bus).
@@ -149,19 +176,15 @@ This is the main path for all cases not handled by instant rename.
 - Updates `tracker.AddBytes(writtenBytes)` and `tracker.SetCurrentFileProgress(destOffset)` each iteration.
 - Handles zero-length files by creating an empty file.
 
-### 5.2 Local/Network Source — `CopyFileEx` P/Invoke
+### 5.5 `CopyFileEx` P/Invoke — Kernel-Level Copier
 
-**In streaming path (non-USB):** Uses `FilterSmallFiles` async iterator to partition as files arrive:
-- **Small files (<100 MB):** yielded immediately to `Parallel.ForEachAsync` with `MaxDegreeOfParallelism = clamp(ProcessorCount, 2, 16)`.
-- **Large files (≥100 MB):** buffered into a `List<FileEntry>` during the parallel small-file phase; processed sequentially with unbuffered I/O after `Parallel.ForEachAsync` completes.
-
-**In batch path (non-streaming, used by tests):** Same partition logic but upfront on the fully-scanned `scan.Files` list.
+**Used when:** source is local/network (non-USB). Parallelism and unbuffered I/O depend on whether the destination is USB.
 
 **`CopySingleFile()` — the core copy operation:**
 - Calls Win32 `CopyFileEx` via P/Invoke.
 - Flags:
   - `COPY_FILE_FAIL_IF_EXISTS` when `overwrite = false`.
-  - `COPY_FILE_NO_BUFFERING` when `useUnbuffered = true` (large files only).
+  - `COPY_FILE_NO_BUFFERING` when `useUnbuffered = true` (large files, only when neither drive is USB).
 - `CopyProgressRoutine` callback:
   - Called per chunk with `totalBytesTransferred`.
   - Computes `delta = totalBytesTransferred - previousBytes` and calls `tracker.AddBytes(delta)`.
@@ -171,14 +194,14 @@ This is the main path for all cases not handled by instant rename.
 - Other failure → throws `IOException` with Win32 error code.
 - On success: calls `tracker.ReportFileComplete()`.
 
-### 5.3 Existing-File Handling (both strategies)
+### 5.6 Existing-File Handling (both strategies)
 
 Before copying, if `!options.Overwrite && File.Exists(dst)`:
 - Records the relative path in `_skippedExisting` (thread-safe `lock`).
 - Calls `tracker.AddBytes(file.Size)` and `tracker.ReportFileComplete()` to keep progress accurate.
 - Does NOT count as a failure. The operation continues.
 
-### 5.4 Error Handling During Copy
+### 5.7 Error Handling During Copy
 
 **Default behavior (`TerminateOnError = false`):**
 - Catches all exceptions except `OperationCanceledException`.
@@ -191,7 +214,7 @@ Before copying, if `!options.Overwrite && File.Exists(dst)`:
 - Exceptions propagate directly, aborting `Parallel.ForEachAsync` or the sequential loop.
 - The `OperationCanceledException` catch is always re-thrown regardless of `TerminateOnError`.
 
-### 5.5 Source Deletion
+### 5.8 Source Deletion
 
 After all files are processed:
 - Source is deleted with `Directory.Delete(scan.SourceRoot, recursive: true)` **only if** `!options.PreserveSource && FailedCount == 0`.
@@ -467,6 +490,6 @@ These rules are enforced via `CLAUDE.md` and must be followed by any future sess
 
 - Target framework: `net8.0`
 - Runtime: `win-x64`
-- Dependencies: `Spectre.Console`, `Spectre.Console.Cli`, `System.Management` (WMI queries for USB drive detection)
+- Dependencies: `Spectre.Console`, `Spectre.Console.Cli`
 - Release publish: `dotnet publish FastMove -c Release -o ./publish` produces a single-file self-contained executable with ReadyToRun, partial trimming, TieredPGO, and speed-optimized codegen.
 - `System.Threading.Channels` is used for the streaming pipeline; it is included in the .NET 8 runtime — no additional package reference needed.
