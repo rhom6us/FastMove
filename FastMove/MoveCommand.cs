@@ -18,9 +18,14 @@ internal sealed class MoveCommand : AsyncCommand<MoveSettings> {
         string source = Path.GetFullPath(settings.Source);
         string destination = Path.GetFullPath(settings.Destination);
 
+        bool sourceUsb = DriveDetection.IsRemovableDrive(source);
+        bool destUsb = DriveDetection.IsRemovableDrive(destination);
+
         AnsiConsole.MarkupLine($"[bold]FastMove[/]");
-        AnsiConsole.MarkupLine($"  From: [blue]{Markup.Escape(source)}[/]");
-        AnsiConsole.MarkupLine($"  To:   [blue]{Markup.Escape(destination)}[/]");
+        AnsiConsole.MarkupLine($"  From: [blue]{Markup.Escape(source)}[/]{(sourceUsb ? " [yellow](USB/removable)[/]" : "")}");
+        AnsiConsole.MarkupLine($"  To:   [blue]{Markup.Escape(destination)}[/]{(destUsb ? " [yellow](USB/removable)[/]" : "")}");
+        if (!sourceUsb && !destUsb)
+            AnsiConsole.MarkupLine("  [dim]No USB/removable drives detected[/]");
         if (options.AttributesToSkip != 0) AnsiConsole.MarkupLine($"  [dim]Skipping files with attributes: {Markup.Escape(options.AttributesToSkip.ToString())}[/]");
         if (options.TerminateOnError) AnsiConsole.MarkupLine("  [dim]Terminating on first error[/]");
         if (options.PreserveSource) AnsiConsole.MarkupLine("  [dim]Preserving source (copy mode)[/]");
