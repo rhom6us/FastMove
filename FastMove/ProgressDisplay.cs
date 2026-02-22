@@ -17,6 +17,7 @@ internal static class ProgressDisplay {
                 new PercentageColumn(),
                 new DownloadedColumn(),
                 new TransferSpeedColumn(),
+                new ElapsedTimeColumn(),
                 new RemainingTimeColumn())
             .StartAsync(async ctx => {
                 var overallTask = ctx.AddTask(
@@ -74,6 +75,7 @@ internal static class ProgressDisplay {
                 new PercentageColumn(),
                 new DownloadedColumn(),
                 new TransferSpeedColumn(),
+                new ElapsedTimeColumn(),
                 new RemainingTimeColumn())
             .StartAsync(async ctx => {
                 var overallTask = ctx.AddTask("[bold]Moving files[/]", maxValue: 1);
